@@ -13617,6 +13617,21 @@ def nx_startup_verify():
                     sl_id = place_sl_guarded(sym, cs, t["side"], px_round(sym, t["sl"]), pos.get((sym, t["side"]), t["qty"]))
                     print(f"[{e['name']}] {sym} stop re-placed after restart -> {sl_id}")
                 t["sl_id"] = sl_id
+                # 2026-12-06: trades opened before the leverage fix may liquidate before their stop.
+                # Add isolated margin so the effective leverage matches the safe rule.
+                need = _nx_lev(e, sym, abs(t["sl"] - t["entry"]) / t["entry"])
+                if need < t.get("lev", need):
+                    notional = t["qty"] * t["entry"]
+                    add = round(notional / need - notional / t["lev"], 2)
+                    if add > 0:
+                        r = requests.post(BASE_URL + "/openApi/swap/v2/trade/positionMargin",
+                                          params=build_signed_params({"symbol": sym, "positionSide": t["side"],
+                                                                      "amount": add, "type": 1}),
+                                          headers={"X-BX-APIKEY": API_KEY}, timeout=10).json()
+                        print(f"[{e['name']}] {sym} add margin ${add} (lev {t['lev']} -> {need}): {r}")
+                        if r.get("code") == 0:
+                            t["lev"] = need
+                            send_tg(f"🛡 {e['name']} {sym}: +${add} margin added so liquidation sits beyond the stop (now ~{need}x)")
             except Exception as ex:
                 print(f"[{e['name']} VERIFY {sym}] {ex}")
     nx_save()

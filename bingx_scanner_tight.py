@@ -13023,6 +13023,15 @@ def _nx_gate(e, sym, side, entry, sl, tp, need_margin):
     return None
 
 
+def _nx_lev(e, sym, stop_pct):
+    """2026-12-06 fix (HBAR N6 short was LIQUIDATED: stop +10.3% at 10x isolated -> liquidation came first).
+    Leverage is capped so the liquidation price sits well beyond the stop: lev <= 1 / (1.5 x stop%)
+    (same rule N2 uses). A +10% stop -> 6x, +25% -> 2x, +50% -> 1x."""
+    lev = int(1.0 / max(1.5 * stop_pct, 1e-6))
+    cap = min(e["lev"], int(symbol_max_lev.get(sym, e["lev"]) or e["lev"]))
+    return max(1, min(lev, cap))
+
+
 def _nx_market_open(e, sym, side, sl, tp, risk, extra=None, tp_qty_frac=1.0):
     """Market entry, stop (and TP) on the exchange. qty = risk / |fill - sl|."""
     d = 1 if side == "LONG" else -1
@@ -13038,7 +13047,7 @@ def _nx_market_open(e, sym, side, sl, tp, risk, extra=None, tp_qty_frac=1.0):
     if qty <= 0:
         _nx_msg_signal(e, sym, side, px, sl, tp, "qty rounds to 0")
         return "qty0"
-    lev = max(1, min(e["lev"], int(symbol_max_lev.get(sym, e["lev"]) or e["lev"])))
+    lev = _nx_lev(e, sym, dist / px)
     why = _nx_gate(e, sym, side, px, sl, tp, qty * px / lev)
     if why:
         _nx_msg_signal(e, sym, side, px, sl, tp, why)
@@ -13405,7 +13414,7 @@ def nx_n5_scan(bar4_ts):
             qty = round(e["risk"] / R, prec)
             if qty <= 0:
                 continue
-            lev = max(1, min(e["lev"], int(symbol_max_lev.get(sym, e["lev"]) or e["lev"])))
+            lev = _nx_lev(e, sym, R / poc)
             with NX_LOCK:
                 e["pending"][sym] = {"symbol": sym, "side": side, "entry": poc, "sl": s["sl"],
                                      "tp": poc + s["side"] * 1.5 * R, "qty": qty, "lev": lev, "oid": None,

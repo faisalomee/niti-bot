@@ -11665,12 +11665,12 @@ def startup_channels_report():
 N3 = {
     "tag": "n3", "name": "N3",
     "on": AUTO_RESUME_ON_START,
-    "notional": float(os.environ.get("N3_NOTIONAL", 50)),
-    "lev": int(os.environ.get("N3_LEV", 1)),
+    "notional": float(os.environ.get("N3_NOTIONAL", 30)),       # 2026-12-06 N3 FINAL: $30 notional 2x
+    "lev": int(os.environ.get("N3_LEV", 2)),
     "max_concurrent": int(os.environ.get("N3_MAX_OPEN", 10)),
     "r4": 0.12, "r1": 0.12, "med24_min": -0.0086,
     "min_q24": 1e6, "max_bn_q7": 3e7, "bn_min_bars": 100,
-    "stop_pct": 0.50, "hold_h": 48, "cool_s": 86400,
+    "stop_pct": 0.30, "hold_h": 48, "cool_s": 86400,          # 2026-12-06 N3 FINAL: stop +30%, TP = pre-spike close
     "late_s": int(os.environ.get("N3_LATE_SECONDS", 600)),
     "open": {}, "cool": {}, "done_bars": [], "last_note": "",
 }
@@ -11952,17 +11952,17 @@ def n3_signal(bars, bar_ts):
     r4 = C[-1] / C[-5] - 1
     q24 = sum(b["qv"] for b in bars[-24:])
     if r4 >= N3["r4"] and r1 >= N3["r1"] and q24 >= N3["min_q24"]:
-        return r4, r1, q24
+        return r4, r1, q24, C[-2]          # C[-2] = close before the spike bar = take-profit level
     return None
 
 
 def _n3_msg_signal(sym, px, r4, r1, why):
     send_tg(f"🔔 N3 SIGNAL (not opened: {why})\n{sym} SHORT ~{px_round(sym, px) if px else '?'}\n"
-            f"4h {r4 * 100:+.0f}% | 1h {r1 * 100:+.0f}% | stop +50% | 48h")
+            f"4h {r4 * 100:+.0f}% | 1h {r1 * 100:+.0f}% | stop +30% | TP pre-spike close | 48h")
 
 
 def n3_open(sym, sig, bar_ts):
-    r4, r1, q24, bnote = sig
+    r4, r1, q24, bnote, pre = sig
     px = get_current_price(sym)
     if not px:
         return "no price"
@@ -11993,7 +11993,12 @@ def n3_open(sym, sig, bar_ts):
         send_journal(f"➖ N3 · {sym} · SHORT\nEntry {px_round(sym, fill)} → closed at market at once\n"
                      f"stop বসানো যায়নি, তাই সাথে সাথে বন্ধ (naked risk নেই)\nNiti Journal")
         return "no stop"
+    tp = pre if fill > pre else fill * 0.97
+    tp_id = place_tp_order(sym, "BUY", "SHORT", px_round(sym, tp), qty)
+    if not tp_id or tp_id == "N/A":
+        tp_id = None
     t = {"symbol": sym, "side": "SHORT", "qty": qty, "entry": fill, "sl": sl, "sl_id": sl_id,
+         "tp": tp, "tp_id": tp_id, "tp_tries": 0,
          "lev": lev, "open_ts": time.time(), "bar_ts": int(bar_ts),
          "exit_due": (int(bar_ts) + (N3["hold_h"] + 1) * N3_BAR) / 1000.0,
          "r4": r4, "r1": r1, "bnote": bnote, "gone": 0}
@@ -12003,7 +12008,7 @@ def n3_open(sym, sig, bar_ts):
     n3_save()
     print(f"[N3] OPEN {sym} SHORT {qty} @ {fill} SL {sl} lev {lev}")
     send_tg(f"✅ N3 {sym} SHORT FILLED\n"
-            f"Entry {px_round(sym, fill)} | SL {px_round(sym, sl)} (+50%) | no TP | max 48h\n"
+            f"Entry {px_round(sym, fill)} | SL {px_round(sym, sl)} (+30%) | TP {px_round(sym, tp)} (pre-spike close) | max 48h\n"
             f"Notional ${qty * fill:.0f} | {lev}x | margin ${qty * fill / lev:.2f}\n"
             f"4h {r4 * 100:+.0f}% | 1h {r1 * 100:+.0f}% | {bnote}")
     return "opened"
@@ -12017,16 +12022,20 @@ def n3_finalize(sym, t, reason, pos=None):
         if left > 0:
             place_market_order(sym, "BUY", min(t["qty"], left), "SHORT")
             time.sleep(1)
-        if t.get("sl_id"):
-            try:
-                cancel_order(sym, t["sl_id"])
-            except Exception:
-                pass
+        for _k in ("sl_id", "tp_id"):
+            if t.get(_k):
+                try:
+                    cancel_order(sym, t[_k])
+                except Exception:
+                    pass
         exit_px = 0.0
         if reason == "gone":
             slf = get_fill_price(t["sl_id"], sym, 0.0) if t.get("sl_id") else 0.0
+            tpf = get_fill_price(t["tp_id"], sym, 0.0) if t.get("tp_id") else 0.0
             if slf:
                 reason, exit_px = "sl", slf
+            elif tpf:
+                reason, exit_px = "tp", tpf
         exit_px = exit_px or get_current_price(sym) or t["entry"]
         pnl = get_income_pnl(sym, t["open_ts"] * 1000 - 120000)
         est = pnl is None
@@ -12034,7 +12043,7 @@ def n3_finalize(sym, t, reason, pos=None):
             pnl = -(exit_px - t["entry"]) * t["qty"] - 0.0011 * t["entry"] * t["qty"]
         notional = t["entry"] * t["qty"]
         emoji = "✅" if pnl > 0.1 else ("❌" if pnl < -0.1 else "➖")
-        how = {"sl": "SL (+50%) লেগেছে", "time": "সময় শেষ (৪৮ ঘণ্টা), market-এ বন্ধ",
+        how = {"sl": "SL (+30%) লেগেছে", "tp": "TP লেগেছে (spike-এর আগের দামে ফিরেছে)", "time": "সময় শেষ (৪৮ ঘণ্টা), market-এ বন্ধ",
                "gone": "BingX-এ position বন্ধ পাওয়া গেছে"}.get(reason, reason)
         hrs = (time.time() - t["open_ts"]) / 3600.0
         send_journal(f"{emoji} N3 · {sym} · SHORT\n"
@@ -12073,6 +12082,12 @@ def n3_manage():
                 n3_finalize(sym, t, "gone", pos)
             continue
         t["gone"] = 0
+        if t.get("tp") and not t.get("tp_id") and t.get("tp_tries", 0) < 5:
+            t["tp_tries"] = t.get("tp_tries", 0) + 1
+            tid = place_tp_order(sym, "BUY", "SHORT", px_round(sym, t["tp"]), t["qty"])
+            if tid and tid != "N/A":
+                t["tp_id"] = tid
+                n3_save()
 
 
 def n3_scan(bar_ts):
@@ -12095,7 +12110,7 @@ def n3_scan(bar_ts):
             print(f"[N3 SCAN {sym}] {e}")
         time.sleep(N_REQ_PAUSE)
     opened = 0
-    for sym, (r4, r1, q24), last_c in sigs:
+    for sym, (r4, r1, q24, pre), last_c in sigs:
         why = None
         if sym in N3["cool"] and N3["cool"][sym] > bar_ts / 1000.0:
             continue                                   # one signal per coin per 24h (silent, as backtested)
@@ -12132,7 +12147,7 @@ def n3_scan(bar_ts):
         if why:
             _n3_msg_signal(sym, get_current_price(sym) or last_c, r4, r1, why)
             continue
-        if n3_open(sym, (r4, r1, q24, bnote), bar_ts) == "opened":
+        if n3_open(sym, (r4, r1, q24, bnote, pre), bar_ts) == "opened":
             opened += 1
     meds = f"{med * 100:+.2f}%" if med is not None else "n/a"
     N3["last_note"] = (f"{datetime.fromtimestamp(bar_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
@@ -12186,7 +12201,7 @@ def n3_status_lines():
     on = "ON" if N3["on"] else "OFF - send /n3_start"
     opens = ", ".join(f"{s} (exit {datetime.fromtimestamp(t['exit_due'], timezone.utc).strftime('%m-%d %H:%M')})"
                       for s, t in N3["open"].items()) or "none"
-    return (f"N3 (thin-coin fake-spike SHORT, 1h, stop +50%, 48h): {on} | ${N3['notional']:.0f} notional "
+    return (f"N3 (thin-coin fake-spike SHORT, 1h, stop +30%, TP pre-spike close, 48h): {on} | ${N3['notional']:.0f} notional "
             f"{N3['lev']}x | open {len(N3['open'])}/{N3['max_concurrent']}\n"
             f"  open: {opens}\n  last scan: {N3.get('last_note') or 'not yet'}\n  data: {n3_route_text()}")
 
@@ -12243,7 +12258,7 @@ def _n_handle_cmd(text):
         N3["on"] = t.endswith("start")
         n3_save()
         send_tg("N3 " + ("ON (live orders, $%.0f notional, %dx, cap %d)" % (N3["notional"], N3["lev"], N3["max_concurrent"])
-                         if N3["on"] else "OFF (open trades keep their +50% stop and 48h exit)"))
+                         if N3["on"] else "OFF (open trades keep their +30% stop, TP and 48h exit)"))
         return True
     if t in ("/n3", "/n3_status"):
         send_tg(n3_status_lines())
@@ -12272,7 +12287,7 @@ N4 = {
     "notional": float(os.environ.get("N4_NOTIONAL", 50)),
     "lev": int(os.environ.get("N4_LEV", 5)),
     "max_concurrent": int(os.environ.get("N4_MAX_OPEN", 10)),
-    "fr_max": -0.003, "pre_fr": -0.002, "sl_pct": 0.08,
+    "fr_max": -0.0075, "pre_fr": -0.005, "sl_pct": 0.08,      # 2026-12-06 N4 fix: settled funding <= -0.75%
     "max_hold": 3600, "exit_before": 900,
     "late_s": int(os.environ.get("N4_LATE_SECONDS", 300)),
     "open": {}, "done": {}, "last_note": "", "last_sig": "",
@@ -12516,7 +12531,7 @@ def n4_check_settlements():
             print(f"[N4] {sym} settled print not found (pre {fr_pre * 100:.2f}%) - skipped")
             continue
         if settled > N4["fr_max"]:
-            continue                                    # settled above -0.30% -> not a signal (silent)
+            continue                                    # settled above -0.75% -> not a signal (silent)
         late = time.time() - sms / 1000.0
         why = None
         if not N4["on"]:
@@ -12608,9 +12623,9 @@ def n4_status_lines():
     data = ("OK" if _N4_PREM["map"] and time.time() - _N4_PREM["ts"] < 120 else
             ("NOT OK - " + (_N4_PREM["err"] or "no funding snapshot yet")))
     watch = ", ".join(f"{s} {v[0] * 100:.2f}%" for s, v in sorted(_N4_WATCH.items(), key=lambda kv: kv[1][0])[:6]) or "none"
-    return (f"N4 (funding-farmer SHORT, funding <= -0.30%, stop +8%, <=60 min): {on} | ${N4['notional']:.0f} "
+    return (f"N4 (funding-farmer SHORT, funding <= -0.75%, stop +8%, <=60 min): {on} | ${N4['notional']:.0f} "
             f"notional {N4['lev']}x | open {len(N4['open'])}/{N4['max_concurrent']}\n"
-            f"  open: {opens}\n  watching (next settlement <= -0.20%): {watch}\n"
+            f"  open: {opens}\n  watching (next settlement <= -0.50%): {watch}\n"
             f"  last: {N4.get('last_note') or 'no settlement signal yet'}\n  funding data: {data}")
 
 
@@ -12671,6 +12686,1019 @@ def _n_handle_cmd(text):
     return _orig4_n_handle_cmd(text)
 
 
+# ============================================================================
+# NX = DECEMBER 2026 N-SET (live, real orders)                           2026-12-06
+# Faisal confirmed the whole N1-N7 set (memory /areas/live-set-2026-12.md). This block:
+#   * retires the old N1 (Niti 12h): no new entries, existing positions keep their exits
+#   * N1  = funding squeeze SHORT (ex-T2 SHORT), 1h
+#   * N2  = Zone Sweep (existing N2Z code) changed to: LONGS only, settled funding < 0,
+#           stop 5 ATR, TP 3R, 12h flat (no 36h extension, no 1.3R guard)
+#   * N3  = stop +30%, TP at the pre-spike 1h close, $30 notional 2x (edited in the N3 block)
+#   * N4  = settled funding <= -0.75% (edited in the N4 block)
+#   * N5  = 4h AMD: box manipulation + expansion, LIMIT at box POC, breadth 75% in the trade
+#           direction, switch ON only while breadth > 50%
+#   * N6  = 1h EMA40 pullback SHORT with EMA SCALP RK 2h Sell state, stop 3 ATR, 50% at 0.75R,
+#           rest TP 4R, ON only while breadth > 70%, close >= 0.372 ATR below EMA40
+#   * N7  = 1h deep-dip LONG: bottom 2% of the 24h range + next close above that bar's high,
+#           stop 8 x (ATR/2), trail armed at +5% exits on 1.5% give-back, 4 days max
+#   * one shared $200 margin ceiling across every N engine; one position per coin
+# Breadth = share of liquid alts (7d avg daily $ volume >= $1M, 800+ hourly bars) whose
+# 1h close is below their own 1h EMA800, last completed hour (same as the backtest).
+# Backtests: chart-connector vm branch (tser3, n2_r5, n3tp_omee, omee_v2, n6_q, ltest4,
+# acct7). $200 account BingX Jul 6 - Nov 30 2026: 67 trades/wk, win 69%, +$573 ($3 N7 risk).
+# ============================================================================
+NX_ACCOUNT_CAP = float(os.environ.get("NX_ACCOUNT_CAP", 200))
+NX_H1 = 3600000
+NX_H2 = 7200000
+NX_H4 = 14400000
+NX_LOCK = _threading.RLock()
+
+NX = {
+    "n1": {"tag": "nx1", "name": "N1", "on": AUTO_RESUME_ON_START, "risk": 3.0, "lev": 10, "max_concurrent": 10,
+           "open": {}, "cool": {}, "last_note": ""},
+    "n5": {"tag": "nx5", "name": "N5", "on": AUTO_RESUME_ON_START, "risk": 10.0, "lev": 10, "max_concurrent": 10,
+           "open": {}, "pending": {}, "last_note": ""},
+    "n6": {"tag": "nx6", "name": "N6", "on": AUTO_RESUME_ON_START, "risk": 3.0, "lev": 10, "max_concurrent": 10,
+           "open": {}, "last_note": "", "uni": [], "uni_day": -1},
+    "n7": {"tag": "nx7", "name": "N7", "on": AUTO_RESUME_ON_START, "risk": 3.0, "lev": 10, "max_concurrent": 10,
+           "open": {}, "cool": {}, "watch": {}, "last_note": ""},
+}
+NXB = {"hour": None, "value": None, "count": 0, "hist": {}, "note": "not computed yet"}
+NXC = {}            # sym -> {"t","o","h","l","c","qv": lists of closed 1h bars (<= 1500), "ema": EMA800, "n": bars seen}
+NX_STATE = {"done_hour": None, "done_4h": None}
+
+# ---- old N1 (Niti 12h) retired: no new entries
+try:
+    N1_ENG["max_concurrent"] = 0
+    N1_ENG["name"] = "old N1 (12h, retired)"
+    N_CTRL["n1"] = False
+except Exception as _e:
+    print(f"[NX] old N1 retire: {_e}")
+
+# ---- N2 = Zone Sweep, LONGS only + funding < 0, stop 5 ATR, TP 3R, 12h flat
+N2Z.update({"sl_atr": 5.0, "tp_r": 3.0, "hold_bars": 48, "ext_thr": 1e9, "guard_r": 1e9})
+_nx_n2z_signal_orig = n2z_signal
+_NX_FUND = {}
+
+
+def _nx_last_funding(sym):
+    """Last SETTLED funding print of a coin (cached 5 min). None if unknown."""
+    c = _NX_FUND.get(sym)
+    if c and time.time() - c[0] < 300:
+        return c[1]
+    val = None
+    try:
+        r = requests.get(BASE_URL + "/openApi/swap/v2/quote/fundingRate", params={"symbol": sym, "limit": 5}, timeout=8).json()
+        d = r.get("data") or []
+        if isinstance(d, dict):
+            d = [d]
+        d = [x for x in d if x.get("fundingRate") is not None and int(x.get("fundingTime") or 0) <= time.time() * 1000]
+        if d:
+            val = float(max(d, key=lambda x: int(x.get("fundingTime") or 0)).get("fundingRate"))
+    except Exception as e:
+        print(f"[NX FUNDING {sym}] {e}")
+    _NX_FUND[sym] = (time.time(), val)
+    return val
+
+
+_NX_N2_SYM = {"sym": None}
+
+
+def n2z_signal(O, H, L, C, Q, i):
+    s = _nx_n2z_signal_orig(O, H, L, C, Q, i)
+    if not s or s[0] != "LONG":
+        return None
+    sym = _NX_N2_SYM.get("sym")
+    if sym:
+        fr = _nx_last_funding(sym)
+        if fr is None or not fr < 0:
+            return None
+    return s
+
+
+_nx_n2z_bars_orig = _n2z_bars
+
+
+def _n2z_bars(sym, limit):
+    _NX_N2_SYM["sym"] = sym           # n2z_scan fetches the bars right before it calls n2z_signal
+    return _nx_n2z_bars_orig(sym, limit)
+
+
+# ---------------------------------------------------------------- maths (pure python)
+def _nx_ema(x, n, seed=None):
+    a = 2.0 / (n + 1)
+    out = []
+    e = seed
+    for v_ in x:
+        e = v_ if e is None else a * v_ + (1 - a) * e
+        out.append(e)
+    return out
+
+
+def _nx_rma(x, n):
+    out = []
+    e = None
+    for v_ in x:
+        e = v_ if e is None else e + (v_ - e) / n
+        out.append(e)
+    return out
+
+
+def _nx_tr(H, L, C):
+    return [H[0] - L[0]] + [max(H[k] - L[k], abs(H[k] - C[k - 1]), abs(L[k] - C[k - 1])) for k in range(1, len(C))]
+
+
+def _nx_bars(sym, interval, limit, bar_ms, end_time=None):
+    cs = get_candles(sym, limit=limit, interval=interval, end_time=end_time) or []
+    cs = [c for c in _closed_only(cs, bar_ms) if _bar_ms(c) % bar_ms == 0]
+    out = []
+    seen = set()
+    for c in sorted(cs, key=_bar_ms):
+        try:
+            t = _bar_ms(c)
+            if t in seen:
+                continue
+            seen.add(t)
+            out.append((t, o(c), h(c), l(c), cl(c), v(c)))
+        except Exception:
+            pass
+    return out
+
+
+# ---------------------------------------------------------------- shared 1h cache + breadth
+def _nx_cache_put(sym, bars):
+    d = NXC.get(sym)
+    if d is None or not d["t"] or (bars and bars[0][0] > d["t"][-1] + 8 * NX_H1 and len(bars) < 100):
+        d = {"t": [], "o": [], "h": [], "l": [], "c": [], "qv": [], "ema": None, "n": 0}
+        NXC[sym] = d
+    for (t, o_, h_, l_, c_, v_) in bars:
+        if d["t"] and t <= d["t"][-1]:
+            continue                                # (a missing hour is simply skipped, like the backtest's bar series)
+        d["t"].append(t); d["o"].append(o_); d["h"].append(h_); d["l"].append(l_); d["c"].append(c_)
+        d["qv"].append(c_ * v_)
+        d["ema"] = c_ if d["ema"] is None else (2.0 / 801) * c_ + (1 - 2.0 / 801) * d["ema"]
+        d["n"] += 1
+    for k in ("t", "o", "h", "l", "c", "qv"):
+        if len(d[k]) > 1500:
+            del d[k][:len(d[k]) - 1500]
+    return d
+
+
+def nx_refresh_cache(hour_ts):
+    """Bring every coin's closed 1h bars up to the bar that opened at hour_ts.
+    New coins load 1440 bars (EMA800 seed), known coins only the newest few bars."""
+    tick = _ticker_map()
+    if not tick:
+        return False
+    syms = []
+    for sym, t in tick.items():
+        try:
+            if _clean_symbol(sym) and _coin_base(sym) != "BTC" and float(t.get("quoteVolume", 0) or 0) >= 2e5:
+                syms.append(sym)
+        except Exception:
+            pass
+    for sym in list(NXC.keys()):
+        if sym not in tick:
+            NXC.pop(sym, None)
+    loaded = 0
+    for sym in sorted(syms):
+        while api_backoff_active():
+            time.sleep(20)
+        d = NXC.get(sym)
+        try:
+            if d and d["t"] and d["t"][-1] >= hour_ts:
+                continue
+            if d and d["t"] and hour_ts - d["t"][-1] <= 5 * NX_H1:
+                bars = _nx_bars(sym, "1h", 8, NX_H1)
+            else:
+                bars = _nx_bars(sym, "1h", 1440, NX_H1)
+                loaded += 1
+            if bars:
+                _nx_cache_put(sym, bars)
+        except Exception as e:
+            print(f"[NX CACHE {sym}] {e}")
+        time.sleep(N_REQ_PAUSE)
+    if loaded:
+        print(f"[NX] 1h cache: {len(NXC)} coins, {loaded} loaded in full")
+    return True
+
+
+def nx_breadth(hour_ts):
+    """Share of liquid alts with the hour_ts bar's close below their own EMA800."""
+    below = cnt = 0
+    day0 = hour_ts // 86400000 * 86400000
+    for sym, d in NXC.items():
+        try:
+            if d["n"] < 800 or not d["t"] or d["t"][-1] != hour_ts:
+                continue
+            # 7d average daily $ volume of the 7 FULL days before this bar's day (backtest: rolling(7).shift(1))
+            q = 0.0
+            k = len(d["t"]) - 1
+            while k >= 0 and d["t"][k] >= day0:
+                k -= 1
+            cut = day0 - 7 * 86400000
+            n_ = 0
+            while k >= 0 and d["t"][k] >= cut:
+                q += d["qv"][k]; k -= 1; n_ += 1
+            if k >= 0 and d["t"][0] > cut or n_ == 0 or q / 7.0 < 1e6:   # needs 7 days of history; a missing hour counts as 0
+                continue
+            cnt += 1
+            if d["c"][-1] < d["ema"]:
+                below += 1
+        except Exception:
+            pass
+    val = below / cnt if cnt >= 30 else None
+    NXB.update({"hour": hour_ts, "value": val, "count": cnt,
+                "note": (f"{val * 100:.0f}% of {cnt} liquid alts below EMA800" if val is not None
+                         else f"not enough coins ({cnt}) - engines that need breadth stay idle")})
+    NXB["hist"][hour_ts] = val
+    for k_ in [k_ for k_ in NXB["hist"] if k_ < hour_ts - 3 * 86400000]:
+        NXB["hist"].pop(k_, None)
+    return val
+
+
+# ---------------------------------------------------------------- shared account rules
+def nx_margin_used():
+    tot = 0.0
+    books = [N3["open"], N4["open"], N2Z["open"]] + [e["open"] for e in NX.values()]
+    for b in books:
+        for t in list(b.values()):
+            try:
+                tot += float(t["qty"]) * float(t["entry"]) / max(1.0, float(t.get("lev", 1)))
+            except Exception:
+                pass
+    for t in list(NX["n5"]["pending"].values()):
+        try:
+            tot += float(t["qty"]) * float(t["entry"]) / max(1.0, float(t.get("lev", 1)))
+        except Exception:
+            pass
+    return tot
+
+
+def nx_busy(sym, own=None, mine=()):
+    """True if another engine (or any BingX position) already holds this coin.
+    own = this engine's open book; mine = extra keys of this engine to ignore (N5 pending)."""
+    if own is not None and sym in own:
+        return True
+    s = set(all_open_symbols()) - set(mine)
+    if own is not None:
+        s -= set(own.keys())
+    if sym in s:
+        return True
+    pos = _positions_map() or {}
+    return any(sy == sym for (sy, _p) in pos.keys())
+
+
+_nx_avail_orig = get_available_margin
+
+
+def get_available_margin():
+    """2026-12-06: every engine's entry check sees at most the room left under the shared $200
+    ceiling (N2/N3/N4 call this before opening; the NX engines check it too)."""
+    a = _nx_avail_orig()
+    try:
+        room = NX_ACCOUNT_CAP - nx_margin_used()
+    except Exception:
+        return a
+    return room if a is None else min(a, room)
+
+
+_prevx_all_open_symbols = all_open_symbols
+
+
+def all_open_symbols():
+    s = set(_prevx_all_open_symbols())
+    try:
+        for e in NX.values():
+            s |= set(e["open"].keys())
+        s |= set(NX["n5"]["pending"].keys())
+    except Exception:
+        pass
+    return s
+
+
+def nx_save():
+    with NX_LOCK:
+        st = {k: {"open": e["open"], "cool": e.get("cool", {}), "pending": e.get("pending", {}),
+                  "watch": e.get("watch", {}), "on": e["on"]} for k, e in NX.items()}
+    state_put("nx_books", st)
+
+
+def nx_load():
+    b = state_get("nx_books", {}) or {}
+    with NX_LOCK:
+        for k, e in NX.items():
+            x = b.get(k) or {}
+            e["open"] = dict(x.get("open") or {})
+            if "cool" in e:
+                e["cool"] = dict(x.get("cool") or {})
+            if "pending" in e:
+                e["pending"] = dict(x.get("pending") or {})
+            if "watch" in e:
+                e["watch"] = dict(x.get("watch") or {})
+    print("[NX] state loaded: " + ", ".join(f"{e['name']} open {len(e['open'])}" for e in NX.values()))
+
+
+def _nx_msg_signal(e, sym, side, entry, sl, tp, why):
+    send_tg(f"🔔 {e['name']} SIGNAL (not opened: {why})\n{sym} {side} ~{px_round(sym, entry) if entry else '?'}\n"
+            f"SL {px_round(sym, sl) if sl else '?'}" + (f" | TP {px_round(sym, tp)}" if tp else ""))
+
+
+def _nx_gate(e, sym, side, entry, sl, tp, need_margin):
+    """Common pre-trade checks. Returns None if the trade may open, else the reason."""
+    if not e["on"]:
+        return f"{e['name']} is OFF"
+    if sym in e["open"] or sym in e.get("pending", {}):
+        return f"already in a {e['name']} trade"
+    if len(e["open"]) + len(e.get("pending", {})) >= e["max_concurrent"]:
+        return f"{e['name']} cap full ({len(e['open'])}/{e['max_concurrent']})"
+    if nx_busy(sym, e["open"]):
+        return "coin already used by another engine"
+    used = nx_margin_used()
+    if used + need_margin > NX_ACCOUNT_CAP:
+        return f"$200 account full (in use ${used:.0f}, need ${need_margin:.0f})"
+    avail = get_available_margin()
+    if avail is not None and avail < need_margin * 1.15:
+        return f"margin: need ${need_margin:.1f}, free ${avail:.1f}"
+    return None
+
+
+def _nx_market_open(e, sym, side, sl, tp, risk, extra=None, tp_qty_frac=1.0):
+    """Market entry, stop (and TP) on the exchange. qty = risk / |fill - sl|."""
+    d = 1 if side == "LONG" else -1
+    px = get_current_price(sym)
+    if not px:
+        return "no price"
+    dist = d * (px - sl)
+    if dist <= 0:
+        _nx_msg_signal(e, sym, side, px, sl, tp, "price already beyond the stop")
+        return "bad stop"
+    prec = symbol_precision.get(sym, 4)
+    qty = round(risk / dist, prec)
+    if qty <= 0:
+        _nx_msg_signal(e, sym, side, px, sl, tp, "qty rounds to 0")
+        return "qty0"
+    lev = max(1, min(e["lev"], int(symbol_max_lev.get(sym, e["lev"]) or e["lev"])))
+    why = _nx_gate(e, sym, side, px, sl, tp, qty * px / lev)
+    if why:
+        _nx_msg_signal(e, sym, side, px, sl, tp, why)
+        return "gate"
+    set_leverage_api(sym, lev)
+    oid = place_market_order(sym, "BUY" if d == 1 else "SELL", qty, side)
+    if not oid or oid == "N/A":
+        _nx_msg_signal(e, sym, side, px, sl, tp, "BingX rejected the market order")
+        return "rejected"
+    time.sleep(1)
+    fill = get_fill_price(oid, sym, 0.0) or px
+    cs = "SELL" if d == 1 else "BUY"
+    sl_id = place_sl_guarded(sym, cs, side, px_round(sym, sl), qty)
+    if sl_id is None:
+        place_market_order(sym, cs, qty, side)
+        send_tg(f"⚠️ {e['name']} {sym}: stop could not be placed - closed at market (no naked risk).")
+        send_journal(f"➖ {e['name']} · {sym} · {side}\nstop বসানো যায়নি, তাই সাথে সাথে market-এ বন্ধ (naked risk নেই)\nNiti Journal")
+        return "no stop"
+    tp_id = None
+    if tp:
+        tq = round(qty * tp_qty_frac, prec) if tp_qty_frac < 1 else qty
+        tp_id = place_tp_order(sym, cs, side, px_round(sym, tp), tq)
+        if not tp_id or tp_id == "N/A":
+            tp_id = None
+    t = {"symbol": sym, "side": side, "qty": qty, "entry": fill, "sl": sl, "tp": tp, "sl_id": sl_id,
+         "tp_id": tp_id, "tp_tries": 0, "lev": lev, "open_ts": time.time(), "gone": 0, "R": abs(fill - sl)}
+    if extra:
+        t.update(extra)
+    with NX_LOCK:
+        e["open"][sym] = t
+    _st(e, "fills")
+    nx_save()
+    print(f"[{e['name']}] OPEN {sym} {side} {qty} @ {fill} SL {sl} TP {tp} lev {lev}")
+    send_tg(f"✅ {e['name']} {sym} {side} FILLED\nEntry {px_round(sym, fill)} | SL {px_round(sym, sl)}"
+            + (f" | TP {px_round(sym, tp)}" if tp else " | no TP") + "\n"
+            f"Risk ${risk:.0f} | {lev}x | margin ${qty * fill / lev:.2f}"
+            + ("" if (tp_id or not tp) else "\n⚠️ TP order not accepted yet - bot will retry"))
+    return "opened"
+
+
+def nx_finalize(e, sym, t, reason, pos=None):
+    try:
+        if pos is None:
+            pos = _positions_map() or {}
+        side = t["side"]
+        d = 1 if side == "LONG" else -1
+        cs = "SELL" if d == 1 else "BUY"
+        left = pos.get((sym, side), 0)
+        if left > 0:
+            place_market_order(sym, cs, left, side)
+            time.sleep(1)
+        for k in ("sl_id", "tp_id", "tp2_id"):
+            if t.get(k):
+                try:
+                    cancel_order(sym, t[k])
+                except Exception:
+                    pass
+        exit_px = get_current_price(sym) or t["entry"]
+        pnl = get_income_pnl(sym, t["open_ts"] * 1000 - 120000)
+        est = pnl is None
+        if est:
+            pnl = d * (exit_px - t["entry"]) * t["qty"] - 0.0011 * t["entry"] * t["qty"]
+        notional = t["entry"] * t["qty"]
+        emoji = "✅" if pnl > 0.1 else ("❌" if pnl < -0.1 else "➖")
+        how = {"time": "সময় শেষ, market-এ বন্ধ", "gone": "BingX-এ position বন্ধ (SL/TP/trail)",
+               "trail": "trail stop লেগেছে"}.get(reason, reason)
+        hrs = (time.time() - t["open_ts"]) / 3600.0
+        send_journal(f"{emoji} {e['name']} · {sym} · {side}\n"
+                     f"Entry {px_round(sym, t['entry'])} → Exit ~{px_round(sym, exit_px)}\n{how}\n"
+                     f"PnL {'+' if pnl >= 0 else '-'}${abs(pnl):.2f} on ${notional:.0f} · {hrs:.1f} ঘণ্টা"
+                     + (" (আনুমানিক)" if est else "") + "\nNiti Journal")
+        send_tg(f"{emoji} {e['name']} {sym} {side} closed {'+' if pnl >= 0 else '-'}${abs(pnl):.2f} ({how})")
+        with NX_LOCK:
+            e["open"].pop(sym, None)
+            N_CLOSED.append({"tag": e["tag"], "symbol": sym, "side": side, "pnl": round(pnl, 2),
+                             "r": round(pnl / max(notional, 1e-9), 4), "open_ts": t["open_ts"], "close_ts": time.time()})
+            closed = N_CLOSED[-2000:]
+        state_put("n_closed", closed)
+        _st(e, "closed")
+        nx_save()
+        print(f"[{e['name']}] CLOSED {sym} {reason} pnl {pnl:.2f}")
+    except Exception as ex:
+        print(f"[{e['name']} CLOSE {sym}] {ex}")
+
+
+# ---------------------------------------------------------------- N1 funding squeeze short (1h)
+def nx_n1_scan(hour_ts):
+    e = NX["n1"]
+    sigs = 0
+    for sym, d in list(NXC.items()):
+        try:
+            if not d["t"] or d["t"][-1] != hour_ts or len(d["c"]) < 60:
+                continue
+            C, H, L = d["c"], d["h"], d["l"]
+            i = len(C) - 1
+            if sum(d["qv"][-24:]) < 1e6:
+                continue
+            r96 = C[i] / C[i - 24] - 1
+            if not (0.05 <= r96 <= 0.30):
+                continue
+            ok = True
+            for W in (6, 12, 24):
+                hh, ll = max(H[i - W + 1:i + 1]), min(L[i - W + 1:i + 1])
+                if not (hh > ll) or (C[i] - ll) / (hh - ll) >= 0.99:
+                    ok = False
+                    break
+            if not ok:
+                continue
+            atr = _atr_wilder_first(H, L, C)[i]
+            if atr / C[i] < 0.012:
+                continue
+            if sym in e["cool"] and e["cool"][sym] > hour_ts:
+                continue
+            fr = _nx_last_funding(sym)
+            if fr is None or fr > -0.0003:
+                continue
+            e["cool"][sym] = hour_ts + 8 * NX_H1            # 8h cooldown from the signal bar (backtest thin 8)
+            sl = C[i] + 5.0 * atr
+            dist = sl - C[i]
+            if dist / C[i] > 0.25 or dist / C[i] < 0.01:
+                continue
+            tp = C[i] - 0.4 * dist
+            sigs += 1
+            due = (hour_ts + 49 * NX_H1) / 1000.0
+            _nx_market_open(e, sym, "SHORT", sl, tp, e["risk"], {"exit_due": due, "fr": fr, "bar_ts": hour_ts})
+        except Exception as ex:
+            print(f"[N1 SCAN {sym}] {ex}")
+    e["last_note"] = f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: {sigs} signal(s)"
+
+
+# ---------------------------------------------------------------- N7 deep-dip long (1h)
+def nx_n7_scan(hour_ts):
+    e = NX["n7"]
+    sigs = 0
+    # 1) confirmations for coins that hit the deep-dip mask one bar earlier
+    for sym, w in list(e["watch"].items()):
+        e["watch"].pop(sym, None)
+        d = NXC.get(sym)
+        try:
+            if not d or d["t"][-1] != hour_ts or d["t"][-2] != w["bar"]:
+                continue
+            C, H, L = d["c"], d["h"], d["l"]
+            j = len(C) - 1
+            if not C[j] > w["hi"]:
+                continue
+            atr = 0.5 * _atr_wilder_first(H, L, C)[j]
+            sl = C[j] - 8.0 * atr
+            if sl <= 0 or not (0.005 <= (C[j] - sl) / C[j] <= 0.5):
+                continue
+            sigs += 1
+            due = (hour_ts + 97 * NX_H1) / 1000.0
+            _nx_market_open(e, sym, "LONG", sl, None, e["risk"], {"exit_due": due, "peak": C[j], "armed": False, "bar_ts": hour_ts})
+        except Exception as ex:
+            print(f"[N7 CONFIRM {sym}] {ex}")
+    # 2) new deep-dip bars (bottom 2% of the 24h range, ATR/2 >= 1.2%, 24h $vol >= $1M)
+    for sym, d in list(NXC.items()):
+        try:
+            if not d["t"] or d["t"][-1] != hour_ts or len(d["c"]) < 60:
+                continue
+            if sym in e["cool"] and e["cool"][sym] > hour_ts:
+                continue
+            C, H, L = d["c"], d["h"], d["l"]
+            i = len(C) - 1
+            if sum(d["qv"][-24:]) < 1e6:
+                continue
+            hh, ll = max(H[i - 23:i + 1]), min(L[i - 23:i + 1])
+            if not hh > ll or (C[i] - ll) / (hh - ll) > 0.02:
+                continue
+            if 0.5 * _atr_wilder_first(H, L, C)[i] / C[i] < 0.012:
+                continue
+            e["cool"][sym] = hour_ts + 24 * NX_H1
+            e["watch"][sym] = {"bar": hour_ts, "hi": H[i]}
+        except Exception as ex:
+            print(f"[N7 SCAN {sym}] {ex}")
+    e["cool"] = {s: v_ for s, v_ in e["cool"].items() if v_ > hour_ts}
+    e["last_note"] = (f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
+                      f"{sigs} entry(ies), {len(e['watch'])} dip(s) waiting for confirmation")
+
+
+# ---------------------------------------------------------------- N6 EMA40 short (1h) + RK 2h state
+def _nx_rk_state(sym):
+    """EMA SCALP by RK (Strategy 2, ADX 20 rising) on closed 2h bars -> last state (+1 Buy, -1 Sell, 0)."""
+    bars = _nx_bars(sym, "2h", 1000, NX_H2)
+    if len(bars) < 300:
+        return None
+    O = [b[1] for b in bars]; H = [b[2] for b in bars]; L = [b[3] for b in bars]; C = [b[4] for b in bars]
+    n = len(C)
+    tr = [H[0] - L[0]] + [max(H[k] - L[k], abs(H[k] - C[k - 1]), abs(L[k] - C[k - 1])) for k in range(1, n)]
+    pdm = [0.0] * n; mdm = [0.0] * n
+    for k in range(1, n):
+        up = H[k] - H[k - 1]; dn = L[k - 1] - L[k]
+        pdm[k] = up if (up > dn and up > 0) else 0.0
+        mdm[k] = dn if (dn > up and dn > 0) else 0.0
+    trr = _nx_rma(tr, 14)
+    pr = _nx_rma(pdm[1:], 14)
+    mr = _nx_rma(mdm[1:], 14)
+    dip = [None] + [100 * pr[k - 1] / trr[k] if trr[k] else 0.0 for k in range(1, n)]
+    dim = [None] + [100 * mr[k - 1] / trr[k] if trr[k] else 0.0 for k in range(1, n)]
+    dx = [abs(dip[k] - dim[k]) / ((dip[k] + dim[k]) or 1) for k in range(1, n)]
+    adx = [None] + [100 * x for x in _nx_rma(dx, 14)]
+    f1 = _nx_ema(C, 26); f2 = _nx_ema(C, 50)
+    tr_r = _nx_rma(tr, 200)
+    cond = 0
+    for k in range(201, n):
+        if adx[k] is None or adx[k - 1] is None:
+            continue
+        sma = sum(C[k - 200:k]) / 200.0                      # SMA200 of the previous bar (mt = sma shifted 1)
+        ratr = tr_r[k] * 0.618
+        top, bot = sma + ratr, sma - ratr
+        rch = ((O[k] <= top) or (C[k] <= top)) and ((O[k] >= bot) or (C[k] >= bot))
+        madir = 1 if f1[k] > f2[k] else -1
+        mtdir = 1 if C[k] >= sma else -1
+        td = 0 if rch else (1 if (mtdir == 1 and madir == 1) else (-1 if (mtdir == -1 and madir == -1) else 0))
+        ok = adx[k] >= 20.0 and adx[k] > adx[k - 1]
+        p = cond
+        xl = (td != 1 or madir == -1) and p == 1
+        xs = (td != -1 or madir == 1) and p == -1
+        if p != 1 and ok and td == 1:
+            cond = 1
+        elif p != -1 and ok and td == -1:
+            cond = -1
+        elif p != 0 and (xl or xs):
+            cond = 0
+    return cond
+
+
+def nx_n6_universe(hour_ts):
+    e = NX["n6"]
+    day = hour_ts // 86400000
+    if e["uni_day"] == day and e["uni"]:
+        return e["uni"]
+    v_ = []
+    for sym, d in NXC.items():
+        if len(d["qv"]) >= 720:
+            v_.append((sum(d["qv"][-720:]), sym))
+    e["uni"] = [s for _, s in sorted(v_, reverse=True)[:120]]
+    e["uni_day"] = day
+    return e["uni"]
+
+
+def nx_n6_scan(hour_ts):
+    e = NX["n6"]
+    br = NXB["hist"].get(hour_ts)
+    sigs = 0
+    if br is None or br <= 0.70:
+        e["last_note"] = (f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
+                          f"switch OFF (breadth {'n/a' if br is None else f'{br * 100:.0f}%'} <= 70%)")
+        return
+    for sym in nx_n6_universe(hour_ts):
+        d = NXC.get(sym)
+        try:
+            if not d or d["t"][-1] != hour_ts or len(d["c"]) < 300:
+                continue
+            O, H, L, C = d["o"], d["h"], d["l"], d["c"]
+            i = len(C) - 1
+            e40 = _nx_ema(C, 40)
+            if not (C[i - 1] < e40[i - 1] and H[i] >= e40[i] and C[i] < e40[i] and C[i] < O[i]):
+                continue
+            atr = _nx_rma(_nx_tr(H, L, C), 14)[i]
+            if atr <= 0 or (e40[i] - C[i]) / atr < 0.372:
+                continue
+            if sym in e["open"] or nx_busy(sym, e["open"]):
+                continue
+            st = _nx_rk_state(sym)
+            time.sleep(N_REQ_PAUSE)
+            if st != -1:
+                continue
+            sl = H[i] + 3.0 * atr
+            px = get_current_price(sym) or C[i]
+            dist = sl - px
+            if dist <= 0:
+                continue
+            sigs += 1
+            due = (hour_ts + NX_H1) / 1000.0 + 10 * 86400
+            _nx_market_open(e, sym, "SHORT", sl, px - 0.75 * dist, e["risk"],
+                            {"exit_due": due, "tp2": px - 4.0 * dist, "part": False, "bar_ts": hour_ts}, tp_qty_frac=0.5)
+        except Exception as ex:
+            print(f"[N6 SCAN {sym}] {ex}")
+    e["last_note"] = (f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
+                      f"breadth {br * 100:.0f}%, {sigs} entry(ies)")
+
+
+# ---------------------------------------------------------------- N5 4h AMD (limit at box POC)
+def _nx_poc(sym, a, b, lo, hi, bins=40):
+    bars = _nx_bars(sym, "15m", 700, 900000, end_time=b)
+    tpv = [((x[2] + x[3] + x[4]) / 3.0, x[5]) for x in bars if a <= x[0] < b]
+    if not tpv or hi <= lo:
+        return (lo + hi) / 2
+    vol = [0.0] * bins
+    for tp_, vv in tpv:
+        k = int((tp_ - lo) / (hi - lo) * bins)
+        vol[min(max(k, 0), bins - 1)] += vv
+    return lo + (vol.index(max(vol)) + 0.5) * (hi - lo) / bins
+
+
+def _nx_n5_signal(bars, br_sig):
+    """bars = closed 4h bars (t,o,h,l,c,v). Runs the backtest loop over the recent bars and returns
+    the setup whose expansion is the LAST bar, or None."""
+    n = len(bars)
+    if n < 130:
+        return None
+    T = [b[0] for b in bars]; H = [b[2] for b in bars]; L = [b[3] for b in bars]; C = [b[4] for b in bars]
+    atr = _atr_wilder_first(H, L, C)
+    i = max(41, n - 200)
+    while i < n - 1:
+        top = max(H[i - 40:i]); bot = min(L[i - 40:i])
+        if not (bot <= C[i - 1] <= top):
+            i += 1
+            continue
+        if C[i] < bot:
+            side = 1
+        elif C[i] > top:
+            side = -1
+        else:
+            i += 1
+            continue
+        e_ = None
+        for j in range(i + 1, min(i + 41, n)):
+            if (side == 1 and C[j] > top) or (side == -1 and C[j] < bot):
+                e_ = j
+                break
+        if e_ is None:
+            i += 1
+            continue
+        if e_ == n - 1:
+            if br_sig is None or not ((side == 1 and br_sig < 0.25) or (side == -1 and br_sig > 0.75)):
+                return None
+            ext = min(L[i:e_ + 1]) if side == 1 else max(H[i:e_ + 1])
+            sl = ext - side * 1.0 * atr[e_]
+            return {"side": side, "i_t": T[i], "box_a": T[i - 40], "top": top, "bot": bot, "sl": sl, "sig_t": T[e_] + NX_H4}
+        i = e_ + 1
+    return None
+
+
+def nx_n5_scan(bar4_ts):
+    """bar4_ts = open time of the 4h bar that just closed."""
+    e = NX["n5"]
+    br = NXB["hist"].get(bar4_ts + NX_H4 - NX_H1)
+    found = 0
+    if br is None or not (br > 0.75 or br < 0.25):
+        e["last_note"] = (f"{datetime.fromtimestamp(bar4_ts / 1000 + 14400, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
+                          f"breadth {'n/a' if br is None else f'{br * 100:.0f}%'} not extreme - no setups possible")
+        return
+    for sym in list(NXC.keys()):
+        if sym in e["open"] or sym in e["pending"]:
+            continue
+        try:
+            while api_backoff_active():
+                time.sleep(20)
+            bars = _nx_bars(sym, "4h", 220, NX_H4)
+            time.sleep(N_REQ_PAUSE)
+            if not bars or bars[-1][0] != bar4_ts:
+                continue
+            s = _nx_n5_signal(bars, br)
+            if not s:
+                continue
+            poc = _nx_poc(sym, s["box_a"], s["i_t"], s["bot"], s["top"])
+            side = "LONG" if s["side"] == 1 else "SHORT"
+            R = (poc - s["sl"]) * s["side"]
+            if R <= 0:
+                continue
+            found += 1
+            prec = symbol_precision.get(sym, 4)
+            qty = round(e["risk"] / R, prec)
+            if qty <= 0:
+                continue
+            lev = max(1, min(e["lev"], int(symbol_max_lev.get(sym, e["lev"]) or e["lev"])))
+            with NX_LOCK:
+                e["pending"][sym] = {"symbol": sym, "side": side, "entry": poc, "sl": s["sl"],
+                                     "tp": poc + s["side"] * 1.5 * R, "qty": qty, "lev": lev, "oid": None,
+                                     "expire": (s["sig_t"] + 80 * NX_H4) / 1000.0, "sig_t": s["sig_t"]}
+            send_tg(f"📌 N5 setup {sym} {side}: limit at POC {px_round(sym, poc)} | SL {px_round(sym, s['sl'])} | "
+                    f"TP {px_round(sym, poc + s['side'] * 1.5 * R)} (1.5R) | valid "
+                    f"{datetime.fromtimestamp(e['pending'][sym]['expire'], timezone.utc).strftime('%m-%d %H:%M')} UTC")
+        except Exception as ex:
+            print(f"[N5 SCAN {sym}] {ex}")
+    nx_save()
+    e["last_note"] = (f"{datetime.fromtimestamp(bar4_ts / 1000 + 14400, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
+                      f"breadth {br * 100:.0f}%, {found} new setup(s), {len(e['pending'])} pending")
+
+
+def nx_n5_pending():
+    """Keeps each N5 limit on the exchange only while the switch is ON (breadth > 50%);
+    detects fills and then places the stop and the 1.5R TP."""
+    e = NX["n5"]
+    if not e["pending"]:
+        return
+    br = NXB["value"]
+    switch = br is not None and br > 0.50
+    now = time.time()
+    for sym, p in list(e["pending"].items()):
+        try:
+            if p.get("oid"):
+                info = get_order_info(p["oid"], sym)
+                if info and info["status"] == "FILLED":
+                    with NX_LOCK:
+                        e["pending"].pop(sym, None)
+                    d = 1 if p["side"] == "LONG" else -1
+                    cs = "SELL" if d == 1 else "BUY"
+                    fill = info["avg"] or p["entry"]
+                    sl_id = place_sl_guarded(sym, cs, p["side"], px_round(sym, p["sl"]), p["qty"])
+                    if sl_id is None:
+                        place_market_order(sym, cs, p["qty"], p["side"])
+                        send_tg(f"⚠️ N5 {sym}: stop could not be placed - closed at market (no naked risk).")
+                        nx_save()
+                        continue
+                    tp_id = place_tp_order(sym, cs, p["side"], px_round(sym, p["tp"]), p["qty"])
+                    t = {"symbol": sym, "side": p["side"], "qty": p["qty"], "entry": fill, "sl": p["sl"], "tp": p["tp"],
+                         "sl_id": sl_id, "tp_id": tp_id if tp_id and tp_id != "N/A" else None, "tp_tries": 0,
+                         "lev": p["lev"], "open_ts": now, "gone": 0, "exit_due": now + 10 * 86400, "R": abs(fill - p["sl"])}
+                    with NX_LOCK:
+                        e["open"][sym] = t
+                    nx_save()
+                    send_tg(f"✅ N5 {sym} {p['side']} FILLED at POC {px_round(sym, fill)} | SL {px_round(sym, p['sl'])} | "
+                            f"TP {px_round(sym, p['tp'])} | max 10 days")
+                    continue
+                if info and info["status"] in ("CANCELLED", "CANCELED", "EXPIRED", "REJECTED"):
+                    p["oid"] = None
+            if now >= p["expire"]:
+                if p.get("oid"):
+                    cancel_order(sym, p["oid"])
+                with NX_LOCK:
+                    e["pending"].pop(sym, None)
+                nx_save()
+                continue
+            if p.get("oid") and (not switch or not e["on"]):
+                cancel_order(sym, p["oid"])
+                p["oid"] = None
+                nx_save()
+                continue
+            if not p.get("oid") and switch and e["on"]:
+                if nx_busy(sym, e["open"], mine=(sym,)):
+                    continue
+                if nx_margin_used() > NX_ACCOUNT_CAP:          # this pending order is already counted
+                    continue
+                set_leverage_api(sym, p["lev"])
+                oid, _r = place_limit_entry(sym, "BUY" if p["side"] == "LONG" else "SELL", p["side"], p["entry"], p["qty"])
+                if oid and oid != "N/A":
+                    p["oid"] = oid
+                    nx_save()
+        except Exception as ex:
+            print(f"[N5 PENDING {sym}] {ex}")
+
+
+# ---------------------------------------------------------------- manage (time exits, N6 partial, N7 trail)
+def nx_manage():
+    if not any(e["open"] for e in NX.values()):
+        return
+    pos = _positions_map()
+    if pos is None:
+        return
+    now = time.time()
+    for k, e in NX.items():
+        for sym, t in list(e["open"].items()):
+            try:
+                side = t["side"]
+                d = 1 if side == "LONG" else -1
+                cs = "SELL" if d == 1 else "BUY"
+                amt = pos.get((sym, side), 0)
+                if now >= t.get("exit_due", now + 1):
+                    nx_finalize(e, sym, t, "time", pos)
+                    continue
+                if amt <= 0:
+                    t["gone"] = t.get("gone", 0) + 1
+                    if t["gone"] >= 2:
+                        nx_finalize(e, sym, t, "gone", pos)
+                    continue
+                t["gone"] = 0
+                if k == "n6" and not t.get("part") and amt < t["qty"] * 0.75:
+                    # first half booked at +0.75R -> stop to entry, rest TP 4R
+                    if t.get("sl_id"):
+                        try:
+                            cancel_order(sym, t["sl_id"])
+                        except Exception:
+                            pass
+                    sid = place_sl_guarded(sym, cs, side, px_round(sym, t["entry"]), amt)
+                    if sid is None:
+                        nx_finalize(e, sym, t, "time", pos)
+                        continue
+                    t2 = place_tp_order(sym, cs, side, px_round(sym, t["tp2"]), amt)
+                    t.update({"part": True, "sl_id": sid, "sl": t["entry"], "tp_id": None,
+                              "tp2_id": t2 if t2 and t2 != "N/A" else None})
+                    nx_save()
+                    send_tg(f"🎯 N6 {sym}: 50% booked at +0.75R, stop moved to entry, rest TP 4R")
+                    continue
+                if k == "n7":
+                    px = get_current_price(sym)
+                    if px:
+                        if px > t.get("peak", t["entry"]):
+                            t["peak"] = px
+                        if not t.get("armed") and t["peak"] >= t["entry"] * 1.05:
+                            t["armed"] = True
+                        if t.get("armed"):
+                            tsl = t["peak"] * (1 - 0.015)
+                            if tsl > t["sl"] * 1.0005:
+                                if px <= tsl:
+                                    nx_finalize(e, sym, t, "trail", pos)
+                                    continue
+                                if t.get("sl_id"):
+                                    try:
+                                        cancel_order(sym, t["sl_id"])
+                                    except Exception:
+                                        pass
+                                sid = place_sl_guarded(sym, cs, side, px_round(sym, tsl), amt)
+                                if sid is None:
+                                    nx_finalize(e, sym, t, "trail", pos)
+                                    continue
+                                t.update({"sl_id": sid, "sl": tsl})
+                                nx_save()
+                if t.get("tp") and not t.get("tp_id") and not t.get("part") and t.get("tp_tries", 0) < 5:
+                    t["tp_tries"] = t.get("tp_tries", 0) + 1
+                    q = t["qty"] if k != "n6" else round(t["qty"] * 0.5, symbol_precision.get(sym, 4))
+                    tid = place_tp_order(sym, cs, side, px_round(sym, t["tp"]), q)
+                    if tid and tid != "N/A":
+                        t["tp_id"] = tid
+                        nx_save()
+            except Exception as ex:
+                print(f"[{e['name']} MANAGE {sym}] {ex}")
+
+
+# ---------------------------------------------------------------- loop
+def nx_loop():
+    time.sleep(120)
+    last_man = 0.0
+    while True:
+        try:
+            now_ms = int(time.time() * 1000)
+            hour_ts = now_ms // NX_H1 * NX_H1 - NX_H1          # open time of the 1h bar that just closed
+            if NX_STATE["done_hour"] != hour_ts and now_ms - (hour_ts + NX_H1) >= 25000:
+                if now_ms - (hour_ts + NX_H1) > 1800000:
+                    NX_STATE["done_hour"] = hour_ts            # restart late in the hour: wait for the next close
+                elif nx_refresh_cache(hour_ts):
+                    nx_breadth(hour_ts)
+                    NX_STATE["done_hour"] = hour_ts
+                    for fn in (nx_n1_scan, nx_n7_scan, nx_n6_scan):
+                        try:
+                            fn(hour_ts)
+                        except Exception as ex:
+                            print(f"[NX SCAN {fn.__name__}] {ex}")
+                    bar4 = (hour_ts + NX_H1) - NX_H4
+                    if (hour_ts + NX_H1) % NX_H4 == 0 and NX_STATE["done_4h"] != bar4:
+                        NX_STATE["done_4h"] = bar4
+                        try:
+                            nx_n5_scan(bar4)
+                        except Exception as ex:
+                            print(f"[NX N5 SCAN] {ex}")
+                    nx_save()
+            if time.time() - last_man >= 20:
+                nx_n5_pending()
+                nx_manage()
+                last_man = time.time()
+        except Exception as ex:
+            print(f"[NX LOOP] {ex}")
+        time.sleep(10)
+
+
+def nx_startup_verify():
+    pos = _positions_map() or {}
+    for e in NX.values():
+        for sym, t in list(e["open"].items()):
+            try:
+                if pos.get((sym, t["side"]), 0) <= 0:
+                    continue
+                sl_id, _sp, _tid, _tp = get_open_orders_for(sym)
+                if sl_id is None:
+                    cs = "SELL" if t["side"] == "LONG" else "BUY"
+                    sl_id = place_sl_guarded(sym, cs, t["side"], px_round(sym, t["sl"]), pos.get((sym, t["side"]), t["qty"]))
+                    print(f"[{e['name']}] {sym} stop re-placed after restart -> {sl_id}")
+                t["sl_id"] = sl_id
+            except Exception as ex:
+                print(f"[{e['name']} VERIFY {sym}] {ex}")
+    nx_save()
+
+
+def nx_status_lines():
+    out = [f"Breadth: {NXB['note']} | $200 account: margin in use ${nx_margin_used():.0f} / ${NX_ACCOUNT_CAP:.0f}"]
+    desc = {"n1": "funding squeeze SHORT 1h, stop 5 ATR, TP 0.4R, 48h",
+            "n5": "4h AMD, limit at box POC, TP 1.5R, ON only breadth > 50%",
+            "n6": "EMA40 pullback SHORT + RK 2h Sell, stop 3 ATR, 50% at 0.75R, TP 4R, ON only breadth > 70%",
+            "n7": "deep-dip LONG 1h, stop 8x ATR/2, trail +5%/1.5%, 4 days"}
+    for k, e in NX.items():
+        on = "ON" if e["on"] else f"OFF - send /{k}_start"
+        opens = ", ".join(f"{s} {t['side']}" for s, t in e["open"].items()) or "none"
+        extra = ""
+        if k == "n5":
+            extra = "\n  pending: " + (", ".join(f"{s} {p['side']} @ {px_round(s, p['entry'])}{' (on book)' if p.get('oid') else ''}"
+                                                for s, p in e["pending"].items()) or "none")
+        out.append(f"{e['name']} ({desc[k]}): {on} | risk ${e['risk']:.0f} {e['lev']}x | open {len(e['open'])}/{e['max_concurrent']}\n"
+                   f"  open: {opens}{extra}\n  last: {e.get('last_note') or 'not yet'}")
+    return "\n".join(out)
+
+
+_origx_n_report_lines = n_report_lines
+
+
+def n_report_lines(since_ts):
+    out = _origx_n_report_lines(since_ts)
+    try:
+        for e in NX.values():
+            n, wr, p = _agg_closed(_n_rows(since_ts, e["tag"]))
+            out.append(f"{e['name']}: {n} trades | win {wr:.0f}% | {'+' if p >= 0 else '-'}${abs(p):.2f} | open {len(e['open'])}")
+    except Exception as ex:
+        print(f"[NX REPORT] {ex}")
+    return out
+
+
+_origx_n_status_text = n_status_text
+
+
+def n_status_text():
+    base = _origx_n_status_text()
+    try:
+        return base + "\n" + nx_status_lines()
+    except Exception as ex:
+        return base + f"\nNX: status unavailable ({ex})"
+
+
+_origx_n_cmd_start = _n_cmd_start
+
+
+def _n_cmd_start(_on):
+    _origx_n_cmd_start(_on)
+    N_CTRL["n1"] = False                       # old N1 stays retired
+    for e in NX.values():
+        e["on"] = True
+    nx_save()
+    _on.append("N1/N5/N6/N7 LIVE (December set)")
+
+
+_origx_n_cmd_stop = _n_cmd_stop
+
+
+def _n_cmd_stop():
+    _origx_n_cmd_stop()
+    for e in NX.values():
+        e["on"] = False
+    nx_save()
+
+
+_origx_n_handle_cmd = _n_handle_cmd
+
+
+def _n_handle_cmd(text):
+    t = text.strip().lower()
+    for k, e in NX.items():
+        if t in (f"/{k}_start", f"/{k}_stop"):
+            e["on"] = t.endswith("start")
+            nx_save()
+            send_tg(f"{e['name']} " + (f"ON (live orders, ${e['risk']:.0f} risk, {e['lev']}x, cap {e['max_concurrent']})"
+                                      if e["on"] else "OFF (open trades keep their stops)"))
+            return True
+        if t in (f"/{k}", f"/{k}_status"):
+            send_tg(nx_status_lines())
+            return True
+    if t in ("/breadth",):
+        send_tg("Breadth: " + NXB["note"])
+        return True
+    return _origx_n_handle_cmd(text)
+
+
 if __name__ == "__main__":
     # 2026-10-11: restore N1/N2 + paper state BEFORE anything adopts or cancels orders
     try:
@@ -12693,6 +13721,10 @@ if __name__ == "__main__":
         n4_load()
     except Exception as e:
         print(f"[STARTUP N4 LOAD] {e}")
+    try:
+        nx_load()
+    except Exception as e:
+        print(f"[STARTUP NX LOAD] {e}")
     try:
         paper_load()
     except Exception as e:
@@ -12726,6 +13758,10 @@ if __name__ == "__main__":
         n4_startup_verify()
     except Exception as e:
         print(f"[STARTUP N4 VERIFY] {e}")
+    try:
+        nx_startup_verify()
+    except Exception as e:
+        print(f"[STARTUP NX VERIFY] {e}")
 
     Thread(target=rev2_loop,                daemon=True).start()
     Thread(target=trailing_loop,            daemon=True).start()   # also runs the daily/weekly reports
@@ -12754,6 +13790,7 @@ if __name__ == "__main__":
     Thread(target=n2z_loop,                 daemon=True).start()   # N2 = Zone Sweep (Pine 1 logic), 15m
     Thread(target=n3_loop,                  daemon=True).start()   # N3 = thin-coin fake-spike short, 1h
     Thread(target=n4_loop,                  daemon=True).start()   # N4 = funding-farmer short after settlement
+    Thread(target=nx_loop,                  daemon=True).start()   # 2026-12-06 N1 (new), N5, N6, N7 + breadth
     Thread(target=paper_loop,               daemon=True).start()   # T-series paper fills / exits
     Thread(target=fu_loop,                  daemon=True).start()   # Follow Up break alerts
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))

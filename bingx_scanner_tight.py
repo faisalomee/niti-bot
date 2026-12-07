@@ -12140,25 +12140,30 @@ def n3_scan(bar_ts):
             print(f"[N3 SCAN {sym}] {e}")
         time.sleep(N_REQ_PAUSE)
     opened = 0
+    nfail = len(cands) - len(sigs)
     for sym, (r4, r1, q24, pre), last_c in sigs:
         why = None
         if sym in N3["cool"] and N3["cool"][sym] > bar_ts / 1000.0:
-            continue                                   # one signal per coin per 24h (silent, as backtested)
+            globals()["why"]("N3", sym, "spike skipped: one signal per coin per 24h (cooldown)")
+            continue                                   # one signal per coin per 24h (as backtested)
         with N3_LOCK:
             N3["cool"][sym] = bar_ts / 1000.0 + N3["cool_s"]
         if med is None:
             why = "market median unavailable"
         elif med < N3["med24_min"]:
-            continue                                   # market filter fails -> not a signal (silent)
+            globals()["why"]("N3", sym, f"spike skipped: alt median 24h {med * 100:+.2f}% below {N3['med24_min'] * 100:+.2f}%")
+            continue                                   # market filter fails -> not a signal
         bq7, bnote = _n3_binance_q7(sym, bar_ts)
         if bq7 is None:
             print(f"[N3] {sym} skipped: {bnote}")
+            globals()["why"]("N3", sym, f"spike skipped: {bnote}")
             if "unavailable" in bnote or "failed" in bnote:
                 _n3_msg_signal(sym, get_current_price(sym) or last_c, r4, r1,
                                "Binance data unreachable, thin-coin rule cannot be checked - " + n3_route_text())
             continue
         if bq7 > N3["max_bn_q7"]:
             print(f"[N3] {sym} skipped: fat coin ({bnote})")
+            globals()["why"]("N3", sym, f"spike skipped: fat coin ({bnote}, limit ${N3['max_bn_q7'] / 1e6:.0f}M)")
             continue
         if not why:
             if not N3["on"]:
@@ -12175,11 +12180,17 @@ def n3_scan(bar_ts):
                 if sym in busy:
                     why = "coin already used by another engine (N2 or other)"
         if why:
+            globals()["why"]("N3", sym, f"spike not opened: {why}")
             _n3_msg_signal(sym, get_current_price(sym) or last_c, r4, r1, why)
             continue
-        if n3_open(sym, (r4, r1, q24, bnote, pre), bar_ts) == "opened":
+        res = n3_open(sym, (r4, r1, q24, bnote, pre), bar_ts)
+        if res == "opened":
             opened += 1
+        else:
+            globals()["why"]("N3", sym, f"spike not opened: {res}")
     meds = f"{med * 100:+.2f}%" if med is not None else "n/a"
+    why_funnel("N3", bar_ts, [("BingX coins", len(tick)), ("ticker pre-filter (>= +10.8% off 24h low, vol)", len(cands)),
+                              ("spike 1h>=12% & 4h>=12% & vol>=1M", len(sigs)), ("opened", opened)], f"alt median 24h {meds}")
     N3["last_note"] = (f"{datetime.fromtimestamp(bar_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
                        f"{len(cands)} checked, {len(sigs)} spike(s), {opened} opened, alt median 24h {meds}")
     if sigs:
@@ -12577,11 +12588,13 @@ def n4_check_settlements():
                 print(f"[N4] {sym} settled print still missing after {age / 1000:.0f}s - using the last predicted {fr_pre * 100:.2f}%")
             else:
                 print(f"[N4] {sym} settled print not found after {age / 1000:.0f}s (pre {fr_pre * 100:.2f}%) - skipped")
+                globals()["why"]("N4", sym, f"skipped: settled funding print missing after {age / 1000:.0f}s, predicted {fr_pre * 100:.2f}% not deep enough")
                 continue
         ready.append((sym, fr_pre, sms, pms, settled))
     for sym, fr_pre, sms, pms, settled in ready:
         if settled > N4["fr_max"]:
-            continue                                    # settled above -0.75% -> not a signal (silent)
+            globals()["why"]("N4", sym, f"no signal: settled funding {settled * 100:.2f}% is above {N4['fr_max'] * 100:.2f}% (predicted was {fr_pre * 100:.2f}%)")
+            continue                                    # settled above -0.75% -> not a signal
         late = time.time() - sms / 1000.0
         why = None
         if not N4["on"]:
@@ -12598,10 +12611,14 @@ def n4_check_settlements():
             if sym in busy:
                 why = "coin already used by another engine (N2/N3 or other)"
         if why:
+            globals()["why"]("N4", sym, f"funding {settled * 100:.2f}% not traded: {why}")
             _n4_msg_signal(sym, settled, why)
             continue
-        if n4_open(sym, settled, sms, pms) == "opened":
+        res = n4_open(sym, settled, sms, pms)
+        if res == "opened":
             opened += 1
+        else:
+            globals()["why"]("N4", sym, f"funding {settled * 100:.2f}% not opened: {res}")
     if ready:
         hits = ready
         N4["last_note"] = (f"{datetime.now(timezone.utc).strftime('%m-%d %H:%M')} UTC: "
@@ -12758,6 +12775,51 @@ def _n_handle_cmd(text):
 # Backtests: chart-connector vm branch (tser3, n2_r5, n3tp_omee, omee_v2, n6_q, ltest4,
 # acct7). $200 account BingX Jul 6 - Nov 30 2026: 67 trades/wk, win 69%, +$573 ($3 N7 risk).
 # ============================================================================
+# ============================================================================
+# 2026-12-07 WHY RECORDER (Faisal: "kon strategy keno kaj korche na, bot theke collect koro").
+# Every engine now writes, for each closed bar:
+#   [FUNNEL] <engine> <bar UTC>: how many coins passed each rule, step by step, and how many opened
+#   [WHY] <engine> <coin>: the exact reason a coin that (nearly) signalled was NOT traded
+# Kept in memory + state file "why_log" (last 3000 lines), Telegram /why shows the latest funnels and skips.
+WHY_LOG = []
+WHY_FUNNEL = {}
+_WHY_LOCK = _threading.Lock()
+
+
+def why(eng, sym, reason):
+    rec = {"ts": int(time.time()), "eng": eng, "sym": sym, "why": str(reason)[:200]}
+    with _WHY_LOCK:
+        WHY_LOG.append(rec)
+        del WHY_LOG[:-3000]
+    print(f"[WHY] {eng} {sym}: {reason}")
+
+
+def why_funnel(eng, bar_ts, steps, note=""):
+    """steps = list of (label, count) in rule order."""
+    when = datetime.fromtimestamp(bar_ts / 1000, timezone.utc).strftime('%m-%d %H:%M')
+    line = " > ".join(f"{k} {v}" for k, v in steps) + (f" | {note}" if note else "")
+    with _WHY_LOCK:
+        WHY_FUNNEL[eng] = f"{when} bar: {line}"
+    print(f"[FUNNEL] {eng} {when} UTC bar: {line}")
+
+
+def why_save():
+    try:
+        with _WHY_LOCK:
+            state_put("why_log", {"log": WHY_LOG[-3000:], "funnel": WHY_FUNNEL})
+    except Exception as e:
+        print(f"[WHY SAVE] {e}")
+
+
+def why_load():
+    try:
+        d = state_get("why_log") or {}
+        WHY_LOG.extend(d.get("log", [])[-3000:])
+        WHY_FUNNEL.update(d.get("funnel", {}))
+    except Exception as e:
+        print(f"[WHY LOAD] {e}")
+
+
 NX_ACCOUNT_CAP = float(os.environ.get("NX_ACCOUNT_CAP", 200))
 # 2026-12-07 CAPITULATION PAUSE (rebound study, chart-connector vm rb_state / rb_gen, Binance 2021-2026):
 # when >= 90% of liquid alts are below their 1h EMA800 OR the median liquid alt is >= 40% below its
@@ -12814,6 +12876,7 @@ except Exception as _e:
 N2Z.update({"sl_atr": 5.0, "tp_r": 3.0, "hold_bars": 48, "ext_thr": 1e9, "guard_r": 1e9})
 _nx_n2z_signal_orig = n2z_signal
 _NX_FUND = {}
+_NX_FUND_ERR = {}      # sym -> why the last funding lookup gave nothing (WHY recorder)
 
 
 def _nx_last_funding(sym):
@@ -12830,8 +12893,11 @@ def _nx_last_funding(sym):
         d = [x for x in d if x.get("fundingRate") is not None and int(x.get("fundingTime") or 0) <= time.time() * 1000]
         if d:
             val = float(max(d, key=lambda x: int(x.get("fundingTime") or 0)).get("fundingRate"))
+        else:
+            _NX_FUND_ERR[sym] = f"BingX fundingRate returned no print (code {r.get('code')} {str(r.get('msg', ''))[:40]})"
     except Exception as e:
         print(f"[NX FUNDING {sym}] {e}")
+        _NX_FUND_ERR[sym] = f"fundingRate call failed ({e})"
     _NX_FUND[sym] = (time.time(), val)
     return val
 
@@ -13111,6 +13177,7 @@ def nx_load():
 
 
 def _nx_msg_signal(e, sym, side, entry, sl, tp, why):
+    globals()["why"](e["name"], sym, f"signal {side} not opened: {why}")
     send_tg(f"🔔 {e['name']} SIGNAL (not opened: {why})\n{sym} {side} ~{px_round(sym, entry) if entry else '?'}\n"
             f"SL {px_round(sym, sl) if sl else '?'}" + (f" | TP {px_round(sym, tp)}" if tp else ""))
 
@@ -13149,6 +13216,7 @@ def _nx_market_open(e, sym, side, sl, tp, risk, extra=None, tp_qty_frac=1.0):
     d = 1 if side == "LONG" else -1
     px = get_current_price(sym)
     if not px:
+        globals()["why"](e["name"], sym, "signal not opened: no current price from BingX")
         return "no price"
     dist = d * (px - sl)
     if dist <= 0:
@@ -13252,18 +13320,26 @@ def nx_n1_scan(hour_ts):
     cap_on, cap_note = nx_capitulation(hour_ts)
     if cap_on:
         e["last_note"] = f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: {cap_note}"
+        why_funnel("N1", hour_ts, [("coins", len(NXC))], "NO SCAN - " + cap_note)
         return
+    k = dict.fromkeys(("coins", "bar ok", "24h vol>=1M", "24h +5..30%", "below top1% 6/12/24h", "ATR>=1.2%",
+                       "no cooldown", "funding<=-0.03%", "stop 1..25%", "opened"), 0)
+    fna = fpos = 0
     for sym, d in list(NXC.items()):
+        k["coins"] += 1
         try:
             if not d["t"] or d["t"][-1] != hour_ts or len(d["c"]) < 60:
                 continue
+            k["bar ok"] += 1
             C, H, L = d["c"], d["h"], d["l"]
             i = len(C) - 1
             if sum(d["qv"][-24:]) < 1e6:
                 continue
+            k["24h vol>=1M"] += 1
             r96 = C[i] / C[i - 24] - 1
             if not (0.05 <= r96 <= 0.30):
                 continue
+            k["24h +5..30%"] += 1
             ok = True
             for W in (6, 12, 24):
                 hh, ll = max(H[i - W + 1:i + 1]), min(L[i - W + 1:i + 1])
@@ -13272,25 +13348,41 @@ def nx_n1_scan(hour_ts):
                     break
             if not ok:
                 continue
+            k["below top1% 6/12/24h"] += 1
             atr = _atr_wilder_first(H, L, C)[i]
             if atr / C[i] < 0.012:
                 continue
+            k["ATR>=1.2%"] += 1
             if sym in e["cool"] and e["cool"][sym] > hour_ts:
+                why("N1", sym, "candidate skipped: 8h cooldown after an earlier signal")
                 continue
+            k["no cooldown"] += 1
+            _NX_FUND_ERR.pop(sym, None)
             fr = _nx_last_funding(sym)
-            if fr is None or fr > -0.0003:
+            if fr is None:
+                fna += 1
+                why("N1", sym, f"candidate skipped: funding unknown - {_NX_FUND_ERR.get(sym, 'no print')}")
                 continue
+            if fr > -0.0003:
+                fpos += 1
+                continue
+            k["funding<=-0.03%"] += 1
             e["cool"][sym] = hour_ts + 8 * NX_H1            # 8h cooldown from the signal bar (backtest thin 8)
             sl = C[i] + 5.0 * atr
             dist = sl - C[i]
             if dist / C[i] > 0.25 or dist / C[i] < 0.01:
+                why("N1", sym, f"signal skipped: stop {dist / C[i] * 100:.1f}% away (allowed 1-25%)")
                 continue
+            k["stop 1..25%"] += 1
             tp = C[i] - 0.4 * dist
             sigs += 1
             due = (hour_ts + 49 * NX_H1) / 1000.0
-            _nx_market_open(e, sym, "SHORT", sl, tp, e["risk"], {"exit_due": due, "fr": fr, "bar_ts": hour_ts})
+            if _nx_market_open(e, sym, "SHORT", sl, tp, e["risk"], {"exit_due": due, "fr": fr, "bar_ts": hour_ts}) == "opened":
+                k["opened"] += 1
         except Exception as ex:
             print(f"[N1 SCAN {sym}] {ex}")
+            why("N1", sym, f"scan error: {ex}")
+    why_funnel("N1", hour_ts, list(k.items()), f"funding n/a {fna}, funding above -0.03% {fpos}")
     e["last_note"] = f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: {sigs} signal(s)"
 
 
@@ -13298,26 +13390,35 @@ def nx_n1_scan(hour_ts):
 def nx_n7_scan(hour_ts):
     e = NX["n7"]
     sigs = 0
+    k = dict.fromkeys(("dips waiting", "confirmed (close > dip high)", "stop 0.5..50%", "opened"), 0)
     # 1) confirmations for coins that hit the deep-dip mask one bar earlier
     for sym, w in list(e["watch"].items()):
         e["watch"].pop(sym, None)
+        k["dips waiting"] += 1
         d = NXC.get(sym)
         try:
             if not d or d["t"][-1] != hour_ts or d["t"][-2] != w["bar"]:
+                why("N7", sym, "dip dropped: hourly bars missing / gap, confirmation not checkable")
                 continue
             C, H, L = d["c"], d["h"], d["l"]
             j = len(C) - 1
             if not C[j] > w["hi"]:
+                why("N7", sym, f"dip not confirmed: close {C[j]:.6g} not above the dip bar high {w['hi']:.6g}")
                 continue
+            k["confirmed (close > dip high)"] += 1
             atr = 0.5 * _atr_wilder_first(H, L, C)[j]
             sl = C[j] - 8.0 * atr
             if sl <= 0 or not (0.005 <= (C[j] - sl) / C[j] <= 0.5):
+                why("N7", sym, f"signal skipped: stop {((C[j] - sl) / C[j] * 100) if C[j] else 0:.1f}% away (allowed 0.5-50%)")
                 continue
+            k["stop 0.5..50%"] += 1
             sigs += 1
             due = (hour_ts + 97 * NX_H1) / 1000.0
-            _nx_market_open(e, sym, "LONG", sl, None, e["risk"], {"exit_due": due, "peak": C[j], "armed": False, "bar_ts": hour_ts})
+            if _nx_market_open(e, sym, "LONG", sl, None, e["risk"], {"exit_due": due, "peak": C[j], "armed": False, "bar_ts": hour_ts}) == "opened":
+                k["opened"] += 1
         except Exception as ex:
             print(f"[N7 CONFIRM {sym}] {ex}")
+            why("N7", sym, f"scan error: {ex}")
     # 2) new deep-dip bars (bottom 2% of the 24h range, ATR/2 >= 1.2%, 24h $vol >= $1M)
     for sym, d in list(NXC.items()):
         try:
@@ -13339,6 +13440,7 @@ def nx_n7_scan(hour_ts):
         except Exception as ex:
             print(f"[N7 SCAN {sym}] {ex}")
     e["cool"] = {s: v_ for s, v_ in e["cool"].items() if v_ > hour_ts}
+    why_funnel("N7", hour_ts, list(k.items()) + [("new dips (bottom 2% of 24h, ATR ok, vol ok)", len(e["watch"]))])
     e["last_note"] = (f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
                       f"{sigs} entry(ies), {len(e['watch'])} dip(s) waiting for confirmation")
 
@@ -13411,41 +13513,62 @@ def nx_n6_scan(hour_ts):
     if br is None or br <= 0.70:
         e["last_note"] = (f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
                           f"switch OFF (breadth {'n/a' if br is None else f'{br * 100:.0f}%'} <= 70%)")
+        why_funnel("N6", hour_ts, [("universe", len(e.get("uni") or []))], f"NO SCAN - breadth {'n/a' if br is None else f'{br * 100:.0f}%'} <= 70% (switch off)")
         return
     cap_on, cap_note = nx_capitulation(hour_ts)
     if cap_on:
         e["last_note"] = f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: {cap_note}"
+        why_funnel("N6", hour_ts, [("universe", len(e.get("uni") or []))], "NO SCAN - " + cap_note)
         return
+    k = dict.fromkeys(("universe", "bar ok", "EMA40 touch + red close", ">=0.372 ATR below EMA40", "coin free",
+                       "RK 2h = Sell", "stop above price", "opened"), 0)
+    rk_none = 0
     for sym in nx_n6_universe(hour_ts):
+        k["universe"] += 1
         d = NXC.get(sym)
         try:
             if not d or d["t"][-1] != hour_ts or len(d["c"]) < 300:
                 continue
+            k["bar ok"] += 1
             O, H, L, C = d["o"], d["h"], d["l"], d["c"]
             i = len(C) - 1
             e40 = _nx_ema(C, 40)
             if not (C[i - 1] < e40[i - 1] and H[i] >= e40[i] and C[i] < e40[i] and C[i] < O[i]):
                 continue
+            k["EMA40 touch + red close"] += 1
             atr = _nx_rma(_nx_tr(H, L, C), 14)[i]
             if atr <= 0 or (e40[i] - C[i]) / atr < 0.372:
                 continue
+            k[">=0.372 ATR below EMA40"] += 1
             if sym in e["open"] or nx_busy(sym, e["open"]):
+                why("N6", sym, "candidate skipped: coin already held (N6 or another engine)")
                 continue
+            k["coin free"] += 1
             st = _nx_rk_state(sym)
             time.sleep(N_REQ_PAUSE)
+            if st is None:
+                rk_none += 1
+                why("N6", sym, "candidate skipped: 2h bars unavailable (RK state unknown)")
+                continue
             if st != -1:
                 continue
+            k["RK 2h = Sell"] += 1
             sl = H[i] + 3.0 * atr
             px = get_current_price(sym) or C[i]
             dist = sl - px
             if dist <= 0:
+                why("N6", sym, "signal skipped: price already above the stop")
                 continue
+            k["stop above price"] += 1
             sigs += 1
             due = (hour_ts + NX_H1) / 1000.0 + 10 * 86400
-            _nx_market_open(e, sym, "SHORT", sl, px - 0.75 * dist, e["risk"],
-                            {"exit_due": due, "tp2": px - 4.0 * dist, "part": False, "bar_ts": hour_ts}, tp_qty_frac=0.5)
+            if _nx_market_open(e, sym, "SHORT", sl, px - 0.75 * dist, e["risk"],
+                               {"exit_due": due, "tp2": px - 4.0 * dist, "part": False, "bar_ts": hour_ts}, tp_qty_frac=0.5) == "opened":
+                k["opened"] += 1
         except Exception as ex:
             print(f"[N6 SCAN {sym}] {ex}")
+            why("N6", sym, f"scan error: {ex}")
+    why_funnel("N6", hour_ts, list(k.items()), f"breadth {br * 100:.0f}%, RK unknown {rk_none}")
     e["last_note"] = (f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
                       f"breadth {br * 100:.0f}%, {sigs} entry(ies)")
 
@@ -13510,10 +13633,14 @@ def nx_n5_scan(bar4_ts):
     if br is None or not (br > 0.75 or br < 0.25):
         e["last_note"] = (f"{datetime.fromtimestamp(bar4_ts / 1000 + 14400, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
                           f"breadth {'n/a' if br is None else f'{br * 100:.0f}%'} not extreme - no setups possible")
+        why_funnel("N5", bar4_ts, [("coins", len(NXC))], f"NO SCAN - breadth {'n/a' if br is None else f'{br * 100:.0f}%'} not > 75% / < 25%")
         return
+    k = dict.fromkeys(("coins", "free", "4h bars ok", "AMD setup on this bar", "setup kept"), 0)
     for sym in list(NXC.keys()):
+        k["coins"] += 1
         if sym in e["open"] or sym in e["pending"]:
             continue
+        k["free"] += 1
         try:
             while api_backoff_active():
                 time.sleep(20)
@@ -13521,22 +13648,27 @@ def nx_n5_scan(bar4_ts):
             time.sleep(N_REQ_PAUSE)
             if not bars or bars[-1][0] != bar4_ts:
                 continue
+            k["4h bars ok"] += 1
             s = _nx_n5_signal(bars, br)
             if not s:
                 continue
+            k["AMD setup on this bar"] += 1
             if s["side"] == -1 and nx_capitulation(bar4_ts + NX_H4 - NX_H1)[0]:
-                print(f"[N5] {sym} short setup skipped: capitulation pause")
+                why("N5", sym, "short setup skipped: capitulation pause")
                 continue
             poc = _nx_poc(sym, s["box_a"], s["i_t"], s["bot"], s["top"])
             side = "LONG" if s["side"] == 1 else "SHORT"
             R = (poc - s["sl"]) * s["side"]
             if R <= 0:
+                why("N5", sym, "setup skipped: POC is beyond the stop")
                 continue
             found += 1
             prec = symbol_precision.get(sym, 4)
             qty = round(e["risk"] / R, prec)
             if qty <= 0:
+                why("N5", sym, "setup skipped: quantity rounds to 0")
                 continue
+            k["setup kept"] += 1
             lev = _nx_lev(e, sym, R / poc)
             with NX_LOCK:
                 e["pending"][sym] = {"symbol": sym, "side": side, "entry": poc, "sl": s["sl"],
@@ -13548,6 +13680,7 @@ def nx_n5_scan(bar4_ts):
         except Exception as ex:
             print(f"[N5 SCAN {sym}] {ex}")
     nx_save()
+    why_funnel("N5", bar4_ts, list(k.items()), f"breadth {br * 100:.0f}%, {len(e['pending'])} pending limit(s)")
     e["last_note"] = (f"{datetime.fromtimestamp(bar4_ts / 1000 + 14400, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
                       f"breadth {br * 100:.0f}%, {found} new setup(s), {len(e['pending'])} pending")
 
@@ -13614,7 +13747,7 @@ def nx_n5_pending():
                     p["retry_at"] = now + 900
                     if not p.get("margin_note"):
                         p["margin_note"] = 1
-                        print(f"[N5] {sym} waits: needs ${need:.1f} margin, free ${avail:.1f} (re-check every 15 min)")
+                        why("N5", sym, f"limit not placed: needs ${need:.1f} margin, free ${avail:.1f} (re-check every 15 min)")
                     continue
                 set_leverage_api(sym, p["lev"])
                 oid, _r = place_limit_entry(sym, "BUY" if p["side"] == "LONG" else "SELL", p["side"], p["entry"], p["qty"])
@@ -13623,6 +13756,7 @@ def nx_n5_pending():
                     nx_save()
                 else:
                     p["retry_at"] = now + 900                   # 2026-12-07: was retried every ~23 s all day
+                    why("N5", sym, f"limit rejected by BingX: {str(_r)[:120]} (retry in 15 min)")
         except Exception as ex:
             print(f"[N5 PENDING {sym}] {ex}")
 
@@ -13730,6 +13864,7 @@ def nx_loop():
                         except Exception as ex:
                             print(f"[NX N5 SCAN] {ex}")
                     nx_save()
+                    why_save()
             if time.time() - last_man >= 20:
                 nx_n5_pending()
                 nx_manage()
@@ -13863,6 +13998,24 @@ def _n_handle_cmd(text):
     return _origx_n_handle_cmd(text)
 
 
+_why_prev_cmd = _n_handle_cmd
+
+
+def _n_handle_cmd(text):
+    t = text.strip().lower()
+    if t.startswith("/why"):
+        parts = t.split()
+        eng = parts[1].upper() if len(parts) > 1 else None
+        with _WHY_LOCK:
+            fun = [f"{k}: {v}" for k, v in sorted(WHY_FUNNEL.items()) if not eng or k == eng]
+            last = [x for x in WHY_LOG if not eng or x["eng"] == eng][-15:]
+        lines = ["🔎 WHY - last bar per engine:"] + fun + ["", "Last skipped signals:"]
+        lines += [f"{datetime.fromtimestamp(x['ts'], timezone.utc).strftime('%m-%d %H:%M')} {x['eng']} {x['sym']}: {x['why']}" for x in last]
+        send_tg("\n".join(lines)[:3900])
+        return True
+    return _why_prev_cmd(text)
+
+
 # ============================================================================
 # 2026-12-07 deploy-overlap guard. On 12-05 22:37 the OLD instance kept running for ~40 s after the new one
 # started and placed 4 N5 limit orders that no instance tracked (NEAR one probably filled with no stop).
@@ -13983,6 +14136,7 @@ if __name__ == "__main__":
         nx_load()
     except Exception as e:
         print(f"[STARTUP NX LOAD] {e}")
+    why_load()
     try:
         paper_load()
     except Exception as e:

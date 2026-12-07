@@ -774,7 +774,30 @@ def get_fast_leverage(symbol):
     return min(lev, max_lev)
 
 
+_ISO_DONE = set()
+
+
+def set_isolated_margin(symbol):
+    """2026-12-07: USELESS / WLFI were opened in CROSS margin, so the isolated-margin top-up after the
+    leverage fix failed ("not in Isolated Margin Mode") and one bad coin could pull the whole account.
+    Every symbol is switched to ISOLATED once before its first leverage change (BingX refuses the switch
+    while a position or order is open on that coin - harmless, retried next time)."""
+    if symbol in _ISO_DONE:
+        return
+    try:
+        r = requests.post(BASE_URL + "/openApi/swap/v2/trade/marginType",
+                          params=build_signed_params({"symbol": symbol, "marginType": "ISOLATED"}),
+                          headers={"X-BX-APIKEY": API_KEY}, timeout=10).json()
+        if r.get("code") == 0 or "isolated" in str(r.get("msg", "")).lower() or "no need" in str(r.get("msg", "")).lower():
+            _ISO_DONE.add(symbol)
+        else:
+            print(f"[MARGIN TYPE] {symbol}: {r}")
+    except Exception as e:
+        print(f"[MARGIN TYPE] {symbol}: {e}")
+
+
 def set_leverage_api(symbol, lev):
+    set_isolated_margin(symbol)
     try:
         url = BASE_URL + "/openApi/swap/v2/trade/leverage"
         for side in ["LONG", "SHORT"]:
@@ -9021,7 +9044,10 @@ def get_income_pnl(symbol, start_ms):
         for x in rows:
             if str(x.get("symbol")) != symbol:
                 continue
-            if str(x.get("incomeType", "")).upper() in ("REALIZED_PNL", "TRADING_FEE", "FUNDING_FEE"):
+            _it = str(x.get("incomeType", "")).upper()
+            # 2026-12-07: liquidation losses come under their own income type (HBAR N6 liquidation was
+            # journalled as -$0.03). Count everything on the symbol except transfers / bonuses.
+            if not any(w in _it for w in ("TRANSFER", "BONUS", "COUPON", "TRIAL", "WELFARE", "AIRDROP")):
                 tot += float(x.get("income", 0) or 0)
                 seen = True
         return tot if seen else None
@@ -9816,6 +9842,10 @@ def cleanup_orphan_entry_orders():
         print(f"[ORPHAN CLEANUP] {e}")
         return
     keep = {str(p["order_id"]) for e in N_ENGINES for p in e["pending"].values()}
+    try:   # 2026-12-07: N5 (NX) resting POC limits were cancelled on every restart
+        keep |= {str(p.get("oid")) for p in NX["n5"]["pending"].values() if p.get("oid")}
+    except Exception:
+        pass
     gone = []
     for od in orders:
         try:
@@ -12295,6 +12325,8 @@ N4 = {
 N4_LOCK = _threading.RLock()
 _N4_PREM = {"ts": 0.0, "map": {}, "err": ""}     # sym -> (lastFundingRate, nextFundingTime ms)
 _N4_WATCH = {}                                    # sym -> (rate seen before settlement, settlement ms, prev settlement ms)
+_N4_RETRY = {}                                    # (sym, settlement ms) -> hit still waiting for the settled print
+_N4_TRY = {}                                      # (sym, settlement ms) -> last try ms
 
 
 def n4_save():
@@ -12520,16 +12552,34 @@ def n4_check_settlements():
         N4["done"][key] = 1
         hits.append((sym, fr, sms, pms))
     opened = 0
+    # 2026-12-07: BingX publishes the settled print with a delay; the old 3 x 2 s retry skipped EVERY
+    # candidate (4/4 on 12-05/06, 1000XEC at -1.31% included). Now each hit is retried on every call
+    # (every few seconds) for up to 3 min, inside the 5-min late window.
+    for h in hits:
+        _N4_RETRY[(h[0], h[2])] = h
+    hits = list(_N4_RETRY.values())
+    ready = []
     for sym, fr_pre, sms, pms in hits:
-        settled = None
-        for _ in range(3):
-            settled = _n4_settled(sym, sms)
-            if settled is not None:
-                break
-            time.sleep(2)
-        if settled is None:
-            print(f"[N4] {sym} settled print not found (pre {fr_pre * 100:.2f}%) - skipped")
+        if now_ms - _N4_TRY.get((sym, sms), 0) < 8000:
+            continue                                    # one try per coin every ~8 s
+        _N4_TRY[(sym, sms)] = now_ms
+        settled = _n4_settled(sym, sms)
+        age = now_ms - sms
+        if settled is None and age < 90000:
+            continue                                    # keep waiting
+        if settled is None and age < 180000 and fr_pre > N4["fr_max"]:
             continue
+        _N4_RETRY.pop((sym, sms), None)
+        _N4_TRY.pop((sym, sms), None)
+        if settled is None:
+            if fr_pre <= N4["fr_max"]:
+                settled = fr_pre                        # last predicted rate seconds before settlement
+                print(f"[N4] {sym} settled print still missing after {age / 1000:.0f}s - using the last predicted {fr_pre * 100:.2f}%")
+            else:
+                print(f"[N4] {sym} settled print not found after {age / 1000:.0f}s (pre {fr_pre * 100:.2f}%) - skipped")
+                continue
+        ready.append((sym, fr_pre, sms, pms, settled))
+    for sym, fr_pre, sms, pms, settled in ready:
         if settled > N4["fr_max"]:
             continue                                    # settled above -0.75% -> not a signal (silent)
         late = time.time() - sms / 1000.0
@@ -12552,7 +12602,8 @@ def n4_check_settlements():
             continue
         if n4_open(sym, settled, sms, pms) == "opened":
             opened += 1
-    if hits:
+    if ready:
+        hits = ready
         N4["last_note"] = (f"{datetime.now(timezone.utc).strftime('%m-%d %H:%M')} UTC: "
                            f"{len(hits)} coin(s) settled near/below {N4['pre_fr'] * 100:.2f}%, {opened} opened")
         if len(N4["done"]) > 800:
@@ -12708,6 +12759,30 @@ def _n_handle_cmd(text):
 # acct7). $200 account BingX Jul 6 - Nov 30 2026: 67 trades/wk, win 69%, +$573 ($3 N7 risk).
 # ============================================================================
 NX_ACCOUNT_CAP = float(os.environ.get("NX_ACCOUNT_CAP", 200))
+# 2026-12-07 CAPITULATION PAUSE (rebound study, chart-connector vm rb_state / rb_gen, Binance 2021-2026):
+# when >= 90% of liquid alts are below their 1h EMA800 OR the median liquid alt is >= 40% below its
+# 30-day high, the trend shorts N1, N5 (short side) and N6 take no NEW entries. Those trades averaged
+# -0.035R (N1), -0.15R (N5), -0.06..-0.28R (N6) and removed -114R (2021-24) / -75R (2025-26) of losses;
+# N3 / N4 / N7 do well in the same hours and keep running.
+NX_CAPIT_BR = 0.90
+NX_CAPIT_DD = -0.40
+_NX_EQ = {"t": 0.0, "v": None}
+
+
+def nx_cap():
+    """Shared margin ceiling = min($200, live account equity). 2026-12-07: the account holds ~$33 while the
+    ceiling was a fixed $200, so N5 kept sending limits BingX could not fund (rejected every ~23 s)."""
+    if time.time() - _NX_EQ["t"] > 300:
+        v = None
+        try:
+            v = get_balance()
+        except Exception:
+            v = None
+        _NX_EQ["t"] = time.time()
+        if v:
+            _NX_EQ["v"] = v
+    v = _NX_EQ["v"]
+    return NX_ACCOUNT_CAP if not v else min(NX_ACCOUNT_CAP, v)
 NX_H1 = 3600000
 NX_H2 = 7200000
 NX_H4 = 14400000
@@ -12723,7 +12798,7 @@ NX = {
     "n7": {"tag": "nx7", "name": "N7", "on": AUTO_RESUME_ON_START, "risk": 3.0, "lev": 10, "max_concurrent": 10,
            "open": {}, "cool": {}, "watch": {}, "last_note": ""},
 }
-NXB = {"hour": None, "value": None, "count": 0, "hist": {}, "note": "not computed yet"}
+NXB = {"hour": None, "value": None, "count": 0, "hist": {}, "note": "not computed yet", "dd30": None, "dd_hist": {}}
 NXC = {}            # sym -> {"t","o","h","l","c","qv": lists of closed 1h bars (<= 1500), "ema": EMA800, "n": bars seen}
 NX_STATE = {"done_hour": None, "done_4h": None}
 
@@ -12884,12 +12959,15 @@ def nx_refresh_cache(hour_ts):
 
 
 def nx_breadth(hour_ts):
-    """Share of liquid alts with the hour_ts bar's close below their own EMA800."""
+    """Share of liquid alts with the hour_ts bar's close below their own EMA800.
+    2026-12-07: also the median drawdown of the liquid alts from their 30-day (720 x 1h) high
+    (NXB["dd30"], capitulation pause)."""
     below = cnt = 0
+    dds = []
     day0 = hour_ts // 86400000 * 86400000
     for sym, d in NXC.items():
         try:
-            if d["n"] < 800 or not d["t"] or d["t"][-1] != hour_ts:
+            if not d["t"] or d["t"][-1] != hour_ts or len(d["t"]) < 200:
                 continue
             # 7d average daily $ volume of the 7 FULL days before this bar's day (backtest: rolling(7).shift(1))
             q = 0.0
@@ -12901,6 +12979,11 @@ def nx_breadth(hour_ts):
             while k >= 0 and d["t"][k] >= cut:
                 q += d["qv"][k]; k -= 1; n_ += 1
             if k >= 0 and d["t"][0] > cut or n_ == 0 or q / 7.0 < 1e6:   # needs 7 days of history; a missing hour counts as 0
+                continue
+            hi30 = max(d["h"][-720:])
+            if hi30 > 0:
+                dds.append(d["c"][-1] / hi30 - 1.0)
+            if d["n"] < 800:
                 continue
             cnt += 1
             if d["c"][-1] < d["ema"]:
@@ -12914,7 +12997,35 @@ def nx_breadth(hour_ts):
     NXB["hist"][hour_ts] = val
     for k_ in [k_ for k_ in NXB["hist"] if k_ < hour_ts - 3 * 86400000]:
         NXB["hist"].pop(k_, None)
+    dd = None
+    if len(dds) >= 30:
+        dds.sort()
+        m_ = len(dds) // 2
+        dd = dds[m_] if len(dds) % 2 else 0.5 * (dds[m_ - 1] + dds[m_])
+    NXB["dd30"] = dd
+    NXB["dd_hist"][hour_ts] = dd
+    for k_ in [k_ for k_ in NXB["dd_hist"] if k_ < hour_ts - 3 * 86400000]:
+        NXB["dd_hist"].pop(k_, None)
+    on, note = nx_capitulation(hour_ts)
+    NXB["note"] += f" | median alt {dd * 100:.0f}% from 30d high" if dd is not None else ""
+    if on != NXB.get("capit_on"):
+        if NXB.get("capit_on") is not None:
+            send_tg(("🛑 " if on else "✅ ") + note)
+        NXB["capit_on"] = on
     return val
+
+
+def nx_capitulation(hour_ts=None):
+    """(on, note): capitulation pause for the trend shorts N1 / N5-short / N6 (see NX_CAPIT_*)."""
+    if hour_ts is None:
+        br, dd = NXB.get("value"), NXB.get("dd30")
+    else:
+        br, dd = NXB["hist"].get(hour_ts), NXB["dd_hist"].get(hour_ts)
+    on = (br is not None and br >= NX_CAPIT_BR) or (dd is not None and dd <= NX_CAPIT_DD)
+    note = (f"capitulation pause {'ON - N1/N5 short/N6 take no new shorts' if on else 'off'} "
+            f"(breadth {'n/a' if br is None else f'{br * 100:.0f}%'} vs {NX_CAPIT_BR * 100:.0f}%, "
+            f"median alt {'n/a' if dd is None else f'{dd * 100:.0f}%'} from 30d high vs {NX_CAPIT_DD * 100:.0f}%)")
+    return on, note
 
 
 # ---------------------------------------------------------------- shared account rules
@@ -12957,7 +13068,7 @@ def get_available_margin():
     ceiling (N2/N3/N4 call this before opening; the NX engines check it too)."""
     a = _nx_avail_orig()
     try:
-        room = NX_ACCOUNT_CAP - nx_margin_used()
+        room = nx_cap() - nx_margin_used()
     except Exception:
         return a
     return room if a is None else min(a, room)
@@ -13015,8 +13126,9 @@ def _nx_gate(e, sym, side, entry, sl, tp, need_margin):
     if nx_busy(sym, e["open"]):
         return "coin already used by another engine"
     used = nx_margin_used()
-    if used + need_margin > NX_ACCOUNT_CAP:
-        return f"$200 account full (in use ${used:.0f}, need ${need_margin:.0f})"
+    cap_ = nx_cap()
+    if used + need_margin > cap_:
+        return f"account full (in use ${used:.0f} of ${cap_:.0f}, need ${need_margin:.0f})"
     avail = get_available_margin()
     if avail is not None and avail < need_margin * 1.15:
         return f"margin: need ${need_margin:.1f}, free ${avail:.1f}"
@@ -13137,6 +13249,10 @@ def nx_finalize(e, sym, t, reason, pos=None):
 def nx_n1_scan(hour_ts):
     e = NX["n1"]
     sigs = 0
+    cap_on, cap_note = nx_capitulation(hour_ts)
+    if cap_on:
+        e["last_note"] = f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: {cap_note}"
+        return
     for sym, d in list(NXC.items()):
         try:
             if not d["t"] or d["t"][-1] != hour_ts or len(d["c"]) < 60:
@@ -13296,6 +13412,10 @@ def nx_n6_scan(hour_ts):
         e["last_note"] = (f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
                           f"switch OFF (breadth {'n/a' if br is None else f'{br * 100:.0f}%'} <= 70%)")
         return
+    cap_on, cap_note = nx_capitulation(hour_ts)
+    if cap_on:
+        e["last_note"] = f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: {cap_note}"
+        return
     for sym in nx_n6_universe(hour_ts):
         d = NXC.get(sym)
         try:
@@ -13404,6 +13524,9 @@ def nx_n5_scan(bar4_ts):
             s = _nx_n5_signal(bars, br)
             if not s:
                 continue
+            if s["side"] == -1 and nx_capitulation(bar4_ts + NX_H4 - NX_H1)[0]:
+                print(f"[N5] {sym} short setup skipped: capitulation pause")
+                continue
             poc = _nx_poc(sym, s["box_a"], s["i_t"], s["bot"], s["top"])
             side = "LONG" if s["side"] == 1 else "SHORT"
             R = (poc - s["sl"]) * s["side"]
@@ -13481,13 +13604,25 @@ def nx_n5_pending():
             if not p.get("oid") and switch and e["on"]:
                 if nx_busy(sym, e["open"], mine=(sym,)):
                     continue
-                if nx_margin_used() > NX_ACCOUNT_CAP:          # this pending order is already counted
+                if p.get("retry_at", 0) > now:
+                    continue
+                if nx_margin_used() > nx_cap():                 # this pending order is already counted
+                    continue
+                need = p["qty"] * p["entry"] / max(1, p["lev"])
+                avail = get_available_margin()
+                if avail is not None and avail < need * 1.15:
+                    p["retry_at"] = now + 900
+                    if not p.get("margin_note"):
+                        p["margin_note"] = 1
+                        print(f"[N5] {sym} waits: needs ${need:.1f} margin, free ${avail:.1f} (re-check every 15 min)")
                     continue
                 set_leverage_api(sym, p["lev"])
                 oid, _r = place_limit_entry(sym, "BUY" if p["side"] == "LONG" else "SELL", p["side"], p["entry"], p["qty"])
                 if oid and oid != "N/A":
                     p["oid"] = oid
                     nx_save()
+                else:
+                    p["retry_at"] = now + 900                   # 2026-12-07: was retried every ~23 s all day
         except Exception as ex:
             print(f"[N5 PENDING {sym}] {ex}")
 
@@ -13598,6 +13733,10 @@ def nx_loop():
             if time.time() - last_man >= 20:
                 nx_n5_pending()
                 nx_manage()
+                try:
+                    nx_orphan_sweep()
+                except Exception as ex:
+                    print(f"[NX ORPHAN SWEEP] {ex}")
                 last_man = time.time()
         except Exception as ex:
             print(f"[NX LOOP] {ex}")
@@ -13638,7 +13777,8 @@ def nx_startup_verify():
 
 
 def nx_status_lines():
-    out = [f"Breadth: {NXB['note']} | $200 account: margin in use ${nx_margin_used():.0f} / ${NX_ACCOUNT_CAP:.0f}"]
+    out = [f"Breadth: {NXB['note']} | account: margin in use ${nx_margin_used():.0f} / ${nx_cap():.0f}",
+           nx_capitulation()[1]]
     desc = {"n1": "funding squeeze SHORT 1h, stop 5 ATR, TP 0.4R, 48h",
             "n5": "4h AMD, limit at box POC, TP 1.5R, ON only breadth > 50%",
             "n6": "EMA40 pullback SHORT + RK 2h Sell, stop 3 ATR, 50% at 0.75R, TP 4R, ON only breadth > 70%",
@@ -13723,7 +13863,101 @@ def _n_handle_cmd(text):
     return _origx_n_handle_cmd(text)
 
 
+# ============================================================================
+# 2026-12-07 deploy-overlap guard. On 12-05 22:37 the OLD instance kept running for ~40 s after the new one
+# started and placed 4 N5 limit orders that no instance tracked (NEAR one probably filled with no stop).
+# SIGTERM (Render's stop signal) now blocks every NEW entry order of this instance; closes and stops still go.
+import signal as _signal
+BOT_STOPPING = {"on": False}
+
+
+def _on_sigterm(signum, frame):
+    BOT_STOPPING["on"] = True
+    print("[SHUTDOWN] SIGTERM received - this instance places no new entries")
+    _threading.Timer(25.0, lambda: os._exit(0)).start()
+
+
+def _is_entry(side, pos_side):
+    side, pos_side = str(side).upper(), str(pos_side).upper()
+    return (side == "BUY" and pos_side == "LONG") or (side == "SELL" and pos_side == "SHORT")
+
+
+_pmo_guarded = place_market_order
+
+
+def place_market_order(symbol, side, qty, pos_side):
+    if BOT_STOPPING["on"] and _is_entry(side, pos_side):
+        print(f"[SHUTDOWN] entry refused {symbol} {side} {pos_side}")
+        return "N/A"
+    return _pmo_guarded(symbol, side, qty, pos_side)
+
+
+_ple_guarded = place_limit_entry
+
+
+def place_limit_entry(symbol, side, pos_side, price, qty):
+    if BOT_STOPPING["on"]:
+        print(f"[SHUTDOWN] limit entry refused {symbol} {side} {pos_side}")
+        return "N/A", {"code": -1, "msg": "instance stopping"}
+    return _ple_guarded(symbol, side, pos_side, price, qty)
+
+
+_NX_ORPH = {"t": 0.0, "warned": {}}
+
+
+def nx_orphan_sweep():
+    """Every 15 min: (1) duplicate N5 entry limits on BingX (same coin as a tracked N5 setup, other order id)
+    are cancelled; (2) any open position that NO engine tracks and that has NO stop on the exchange gets an
+    emergency stop 20% beyond its average price + a Telegram alert (never closed automatically)."""
+    if time.time() - _NX_ORPH["t"] < 900:
+        return
+    _NX_ORPH["t"] = time.time()
+    try:
+        r = requests.get(BASE_URL + "/openApi/swap/v2/trade/openOrders", params=build_signed_params({}),
+                         headers={"X-BX-APIKEY": API_KEY}, timeout=15).json()
+        orders = r.get("data", {}).get("orders", []) or []
+    except Exception as e:
+        print(f"[ORPHAN SWEEP] {e}")
+        return
+    pend = NX["n5"]["pending"]
+    for od in orders:
+        try:
+            sym = od.get("symbol")
+            if str(od.get("type", "")).upper() != "LIMIT" or not _is_entry(od.get("side"), od.get("positionSide")):
+                continue
+            p = pend.get(sym)
+            if p and str(p.get("oid")) != str(od.get("orderId")):
+                cancel_order(sym, od.get("orderId"))
+                send_tg(f"🧹 duplicate N5 entry order on {sym} @ {od.get('price')} cancelled (not the tracked one)")
+        except Exception as e:
+            print(f"[ORPHAN SWEEP ORDER] {e}")
+    stops = {(od.get("symbol"), str(od.get("positionSide", "")).upper()) for od in orders
+             if str(od.get("type", "")).upper() in ("STOP_MARKET", "STOP")}
+    try:
+        held = all_open_symbols()
+        for p in get_open_positions():
+            sym, ps = p["symbol"], str(p["pos_side"]).upper()
+            if sym in held or (sym, ps) in stops:
+                continue
+            avg = float(p.get("avg") or 0)
+            if avg <= 0:
+                continue
+            sp = avg * (0.8 if ps == "LONG" else 1.2)
+            sid = place_sl_guarded(sym, "SELL" if ps == "LONG" else "BUY", ps, px_round(sym, sp), p["amt"])
+            key = f"{sym}:{ps}"
+            if not _NX_ORPH["warned"].get(key):
+                _NX_ORPH["warned"][key] = 1
+                send_tg(f"⚠️ {sym} {ps} {p['amt']} @ {avg} is open on BingX but NO engine tracks it and it had no stop.\n"
+                        f"Emergency stop placed at {px_round(sym, sp)} (20% away) -> {sid}. Close it by hand if it is not wanted.")
+    except Exception as e:
+        print(f"[ORPHAN SWEEP POS] {e}")
+
+
 if __name__ == "__main__":
+    try:
+        _signal.signal(_signal.SIGTERM, _on_sigterm)
+    except Exception as _e:
+        print(f"[SHUTDOWN] SIGTERM handler not set: {_e}")
     # 2026-10-11: restore N1/N2 + paper state BEFORE anything adopts or cancels orders
     try:
         n_load()

@@ -14185,6 +14185,307 @@ def nx_orphan_sweep():
         print(f"[ORPHAN SWEEP POS] {e}")
 
 
+
+# ============================================================================
+# 2026-12-09  NP = $200 PAPER ACCOUNT for the N-set (N1, N5, N6, N7)
+# Every signal that reaches the order step is ALSO traded on paper at the engine's FULL spec risk
+# (N1/N6/N7 $3, N5 $10) on a virtual $200 account - whether the live account opened it or not
+# (live may refuse on margin / 3% cap / minimum order). Shows what the set earns with real margin.
+# Exits mirror the live rules: stop, TP, N6 50% at 0.75R then stop to entry + TP 4R, N7 trail
+# (+5% arm, 1.5% give-back), time exits. Costs: 0.07% round trip + 0.05% slip on stops.
+# Log tag [NPAPER]; Telegram: /np  (also in /n status); closes go to the Niti Paper channel.
+# ============================================================================
+NP_START = 200.0
+NP = {"open": {}, "pending": {}, "closed": [], "start_ts": time.time()}
+NP_LOCK = _threading.RLock()
+NP_COST, NP_SLIP = 0.0007, 0.0005
+
+
+def np_equity():
+    return NP_START + sum(x["pnl"] for x in NP["closed"])
+
+
+def np_save():
+    try:
+        with NP_LOCK:
+            state_put("np_books", {"open": NP["open"], "pending": NP["pending"],
+                                   "closed": NP["closed"][-2000:], "start_ts": NP["start_ts"]})
+    except Exception as ex:
+        print(f"[NPAPER SAVE] {ex}")
+
+
+def np_load():
+    try:
+        b = state_get("np_books", {}) or {}
+        with NP_LOCK:
+            NP["open"] = dict(b.get("open") or {})
+            NP["pending"] = dict(b.get("pending") or {})
+            NP["closed"] = list(b.get("closed") or [])
+            NP["start_ts"] = b.get("start_ts") or time.time()
+        print(f"[NPAPER] loaded: open {len(NP['open'])}, pending {len(NP['pending'])}, closed {len(NP['closed'])}, "
+              f"equity ${np_equity():.2f}")
+    except Exception as ex:
+        print(f"[NPAPER LOAD] {ex}")
+
+
+def _np_margin_used():
+    tot = 0.0
+    for t in list(NP["open"].values()):
+        tot += t["qty"] * t["entry"] / max(1, t["lev"])
+    return tot
+
+
+def _np_admit(e, sym, side, entry, sl, risk):
+    """Paper capacity: engine on, one paper trade per coin, engine cap, $200-equity margin ceiling."""
+    if sym in NP["open"] or sym in NP["pending"]:
+        return None, "coin already in a paper trade"
+    n_eng = sum(1 for t in NP["open"].values() if t["eng"] == e["name"]) + \
+            sum(1 for t in NP["pending"].values() if t["eng"] == e["name"])
+    if n_eng >= e["max_concurrent"]:
+        return None, "paper engine cap full"
+    R = abs(entry - sl)
+    if R <= 0:
+        return None, "bad stop"
+    qty = risk / R
+    lev = _nx_lev(e, sym, R / entry)
+    need = qty * entry / lev
+    if _np_margin_used() + need > min(NP_START, np_equity()):
+        return None, f"paper account full (${_np_margin_used():.0f} in use)"
+    return {"qty": qty, "lev": lev, "R": R}, None
+
+
+_np_orig_market_open = _nx_market_open
+
+
+def _nx_market_open(e, sym, side, sl, tp, risk, extra=None, tp_qty_frac=1.0):
+    res = _np_orig_market_open(e, sym, side, sl, tp, risk, extra, tp_qty_frac)
+    try:
+        if res in ("no price", "bad stop") or not e.get("on"):
+            return res
+        px = get_current_price(sym)
+        if not px or (1 if side == "LONG" else -1) * (px - sl) <= 0:
+            return res
+        base = float(e["risk"])                       # full spec risk, NOT the 3% live cap
+        with NP_LOCK:
+            a, why_ = _np_admit(e, sym, side, px, sl, base)
+            if not a:
+                print(f"[NPAPER] {e['name']} {sym} {side} skipped: {why_}")
+                return res
+            x = dict(extra or {})
+            t = {"eng": e["name"], "sym": sym, "side": side, "entry": px, "sl": sl, "sl0": sl, "tp": tp,
+                 "qty": a["qty"], "qty0": a["qty"], "lev": a["lev"], "R": a["R"], "risk": base,
+                 "open_ts": time.time(), "exit_due": x.get("exit_due"), "live": res,
+                 "tp2": x.get("tp2"), "part": False if e["name"] == "N6" else None,
+                 "peak": px, "armed": False, "realized": 0.0}
+            NP["open"][sym] = t
+        print(f"[NPAPER] OPEN {e['name']} {sym} {side} @ {px} SL {sl} TP {tp} risk ${base:.0f} "
+              f"(live: {res}) | paper equity ${np_equity():.2f}")
+        np_save()
+    except Exception as ex:
+        print(f"[NPAPER HOOK {sym}] {ex}")
+    return res
+
+
+_np_orig_n5_scan = nx_n5_scan
+
+
+def nx_n5_scan(bar4_ts):
+    before = set(NX["n5"]["pending"].keys())
+    out = _np_orig_n5_scan(bar4_ts)
+    try:
+        e = NX["n5"]
+        for sym, p in list(e["pending"].items()):
+            if sym in before or sym in NP["pending"] or sym in NP["open"]:
+                continue
+            with NP_LOCK:
+                NP["pending"][sym] = {"eng": "N5", "sym": sym, "side": p["side"], "entry": p["entry"], "sl": p["sl"],
+                                      "tp": p["tp"], "expire": p["expire"], "placed": time.time()}
+            print(f"[NPAPER] N5 setup {sym} {p['side']} limit {p['entry']} SL {p['sl']} TP {p['tp']}")
+        np_save()
+    except Exception as ex:
+        print(f"[NPAPER N5 HOOK] {ex}")
+    return out
+
+
+def _np_range(sym, since, born):
+    """Price range since the last check. In the first 16 min after a trade/limit is born only the live
+    price is used, so a 15m bar's earlier wick (before entry) cannot fake a stop, target or fill."""
+    if time.time() - born < 960:
+        px = get_current_price(sym)
+        return (px, px, px) if px else (None, None, None)
+    return _paper_range(sym, since)
+
+
+def _np_close(sym, t, px, why_, frac=1.0):
+    d = 1 if t["side"] == "LONG" else -1
+    q = t["qty"] * frac
+    slip = NP_SLIP if why_ in ("stop", "stop-be") else 0.0
+    pnl = d * (px - t["entry"]) * q - (NP_COST + slip) * t["entry"] * q
+    if frac < 1.0:
+        t["qty"] -= q
+        t["realized"] += pnl
+        return pnl
+    total = t["realized"] + pnl
+    rec = {"eng": t["eng"], "sym": sym, "side": t["side"], "entry": t["entry"], "exit": px, "why": why_,
+           "pnl": round(total, 2), "r": round(total / t["risk"], 2), "open_ts": t["open_ts"],
+           "close_ts": time.time(), "live": t.get("live")}
+    with NP_LOCK:
+        NP["closed"].append(rec)
+        NP["open"].pop(sym, None)
+    em = "✅" if total > 0 else "❌"
+    msg = (f"📝 N-PAPER {em} {t['eng']} {sym} {t['side']} · {why_} · {rec['r']:+.2f}R · "
+           f"{'+' if total >= 0 else '-'}${abs(total):.2f} · equity ${np_equity():.2f}")
+    print(f"[NPAPER] CLOSE {t['eng']} {sym} {why_} pnl {total:+.2f} equity {np_equity():.2f} (live was: {t.get('live')})")
+    try:
+        send_paper(msg)
+    except Exception:
+        pass
+    return total
+
+
+def np_tick():
+    now = time.time()
+    br = NXB.get("value")
+    # N5 paper limits: fill only while the switch is on (breadth > 50%), like live
+    for sym, p in list(NP["pending"].items()):
+        try:
+            if now >= p["expire"]:
+                with NP_LOCK:
+                    NP["pending"].pop(sym, None)
+                continue
+            if br is None or br <= 0.50:
+                p["chk"] = now
+                continue
+            lo, hi, last = _np_range(sym, p.get("chk", p["placed"]), p["placed"])
+            p["chk"] = now
+            if lo is None:
+                continue
+            hit = (p["side"] == "LONG" and lo <= p["entry"]) or (p["side"] == "SHORT" and hi >= p["entry"])
+            if not hit:
+                continue
+            e = NX["n5"]
+            fill = p["entry"]
+            if p["side"] == "LONG" and last is not None and last < fill:
+                fill = last if hi < p["entry"] else fill
+            if p["side"] == "SHORT" and last is not None and last > fill:
+                fill = last if lo > p["entry"] else fill
+            with NP_LOCK:
+                NP["pending"].pop(sym, None)
+                a, why_ = _np_admit(e, sym, p["side"], fill, p["sl"], float(e["risk"]))
+                if not a:
+                    print(f"[NPAPER] N5 {sym} fill skipped: {why_}")
+                    continue
+                NP["open"][sym] = {"eng": "N5", "sym": sym, "side": p["side"], "entry": fill, "sl": p["sl"],
+                                   "sl0": p["sl"], "tp": p["tp"], "qty": a["qty"], "qty0": a["qty"], "lev": a["lev"],
+                                   "R": a["R"], "risk": float(e["risk"]), "open_ts": now, "exit_due": now + 10 * 86400,
+                                   "live": "n5 limit", "tp2": None, "part": None, "peak": fill, "armed": False,
+                                   "realized": 0.0, "chk": now}
+            print(f"[NPAPER] OPEN N5 {sym} {p['side']} @ {fill} SL {p['sl']} TP {p['tp']} | equity ${np_equity():.2f}")
+        except Exception as ex:
+            print(f"[NPAPER PEND {sym}] {ex}")
+    for sym, t in list(NP["open"].items()):
+        try:
+            lo, hi, last = _np_range(sym, t.get("chk", t["open_ts"]), t["open_ts"])
+            t["chk"] = now
+            if lo is None or last is None:
+                continue
+            L = t["side"] == "LONG"
+            # stop first (conservative when stop and target share a bar)
+            if (L and lo <= t["sl"]) or ((not L) and hi >= t["sl"]):
+                _np_close(sym, t, t["sl"], "stop-be" if t.get("part") else "stop")
+                continue
+            if t["eng"] == "N6" and t.get("part") is False and t.get("tp"):
+                if (L and hi >= t["tp"]) or ((not L) and lo <= t["tp"]):
+                    _np_close(sym, t, t["tp"], "tp1", frac=0.5)
+                    t.update({"part": True, "sl": t["entry"], "tp": t.get("tp2")})
+                    continue
+            elif t.get("tp") and ((L and hi >= t["tp"]) or ((not L) and lo <= t["tp"])):
+                _np_close(sym, t, t["tp"], "tp")
+                continue
+            if t["eng"] == "N7":
+                t["peak"] = max(t.get("peak", t["entry"]), hi)
+                if not t.get("armed") and t["peak"] >= t["entry"] * 1.05:
+                    t["armed"] = True
+                if t.get("armed"):
+                    tsl = t["peak"] * (1 - 0.015)
+                    if tsl > t["sl"]:
+                        t["sl"] = tsl
+                    if last <= t["sl"]:
+                        _np_close(sym, t, last, "trail")
+                        continue
+            if t.get("exit_due") and now >= t["exit_due"]:
+                _np_close(sym, t, last, "time")
+                continue
+        except Exception as ex:
+            print(f"[NPAPER OPEN {sym}] {ex}")
+    np_save()
+
+
+def np_summary():
+    C = NP["closed"]
+    days = max(1e-9, (time.time() - NP["start_ts"]) / 86400.0)
+    out = [f"N-PAPER ($200, full spec size) since {datetime.fromtimestamp(NP['start_ts'], timezone.utc).strftime('%m-%d %H:%M')} UTC "
+           f"({days:.1f} days): equity ${np_equity():.2f}"]
+    for name in ("N1", "N5", "N6", "N7"):
+        rows = [x for x in C if x["eng"] == name]
+        n = len(rows)
+        if not n:
+            out.append(f"  {name}: 0 closed | open {sum(1 for t in NP['open'].values() if t['eng'] == name)}")
+            continue
+        w = sum(1 for x in rows if x["pnl"] > 0)
+        p = sum(x["pnl"] for x in rows)
+        out.append(f"  {name}: {n} closed | win {100.0 * w / n:.0f}% | {'+' if p >= 0 else '-'}${abs(p):.2f} | "
+                   f"{n / days * 7:.1f} trades/wk | open {sum(1 for t in NP['open'].values() if t['eng'] == name)}")
+    missed = [x for x in C if x.get("live") not in ("opened",)]
+    if missed:
+        mp = sum(x["pnl"] for x in missed)
+        out.append(f"  trades the LIVE account did not take: {len(missed)}, paper PnL {'+' if mp >= 0 else '-'}${abs(mp):.2f}")
+    out.append(f"  open now: " + (", ".join(f"{t['eng']} {s} {t['side']}" for s, t in NP["open"].items()) or "none") +
+               (f" | N5 limits waiting {len(NP['pending'])}" if NP["pending"] else ""))
+    return "\n".join(out)
+
+
+_np_last_report = {"day": None}
+
+
+def np_loop():
+    time.sleep(60)
+    np_load()
+    while True:
+        try:
+            if not api_backoff_active():
+                np_tick()
+            d = datetime.now(timezone.utc).strftime("%Y%m%d")
+            if datetime.now(timezone.utc).hour == 19 and _np_last_report["day"] != d:   # ~08:00 NZ
+                _np_last_report["day"] = d
+                send_tg(np_summary())
+                print("[NPAPER] daily summary\n" + np_summary())
+        except Exception as ex:
+            print(f"[NPAPER LOOP] {ex}")
+        time.sleep(60)
+
+
+_np_prev_status = nx_status_lines
+
+
+def nx_status_lines():
+    s = _np_prev_status()
+    try:
+        return s + "\n" + np_summary()
+    except Exception as ex:
+        return s + f"\nN-PAPER: unavailable ({ex})"
+
+
+_np_prev_cmd = _n_handle_cmd
+
+
+def _n_handle_cmd(text):
+    if text.strip().lower() in ("/np", "/npaper", "/paper_n"):
+        send_tg(np_summary())
+        return True
+    return _np_prev_cmd(text)
+
+
 if __name__ == "__main__":
     try:
         _signal.signal(_signal.SIGTERM, _on_sigterm)
@@ -14283,5 +14584,6 @@ if __name__ == "__main__":
     Thread(target=n4_loop,                  daemon=True).start()   # N4 = funding-farmer short after settlement
     Thread(target=nx_loop,                  daemon=True).start()   # 2026-12-06 N1 (new), N5, N6, N7 + breadth
     Thread(target=paper_loop,               daemon=True).start()   # T-series paper fills / exits
+    Thread(target=np_loop,                  daemon=True).start()   # 2026-12-09 N-set $200 paper account
     Thread(target=fu_loop,                  daemon=True).start()   # Follow Up break alerts
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))

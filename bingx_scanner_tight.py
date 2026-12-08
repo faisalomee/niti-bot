@@ -44,6 +44,7 @@ def is_tokenized(sym):
 #   /t1_start /t1_stop   -> Tight 1 (Dormant Awakening)
 symbol_precision   = {}
 symbol_max_lev     = {}
+symbol_min_qty     = {}   # 2026-12-09: BingX tradeMinQuantity per contract
 symbol_launch_time = {}   # {symbol: launchTime_ms} from contracts endpoint (2026-08-12 coin-age filter)
 
 # 2026-08-12 COIN-AGE FILTER: skip coins younger than this many days. Root cause: VELVET/HOME
@@ -186,6 +187,10 @@ def get_futures_symbols():
                 continue
             symbols.append(sym)
             symbol_precision[sym] = int(c.get("quantityPrecision", 4))
+            try:
+                symbol_min_qty[sym] = float(c.get("tradeMinQuantity", 0) or 0)
+            except Exception:
+                pass
             try:
                 symbol_max_lev[sym] = int(float(c.get("maxLongLeverage", 20)))
             except Exception:
@@ -8986,6 +8991,7 @@ def _load_price_prec():
         for c in r.get("data", []) or []:
             try:
                 _price_prec[c["symbol"]] = int(c.get("pricePrecision", 6))
+                symbol_min_qty[c["symbol"]] = float(c.get("tradeMinQuantity", 0) or 0)
             except Exception:
                 pass
         _price_prec_ts["ts"] = time.time()
@@ -13231,9 +13237,9 @@ def _nx_market_open(e, sym, side, sl, tp, risk, extra=None, tp_qty_frac=1.0):
         return "bad stop"
     prec = symbol_precision.get(sym, 4)
     risk = nx_risk(risk)
-    qty = round(risk / dist, prec)
+    qty = nx_min_qty(sym, round(risk / dist, prec), dist)
     if qty <= 0:
-        _nx_msg_signal(e, sym, side, px, sl, tp, "qty rounds to 0")
+        _nx_msg_signal(e, sym, side, px, sl, tp, "below BingX minimum order even at 6% risk")
         return "qty0"
     lev = _nx_lev(e, sym, dist / px)
     why = _nx_gate(e, sym, side, px, sl, tp, qty * px / lev)
@@ -13672,9 +13678,9 @@ def nx_n5_scan(bar4_ts):
                 continue
             found += 1
             prec = symbol_precision.get(sym, 4)
-            qty = round(nx_risk(e["risk"]) / R, prec)
+            qty = nx_min_qty(sym, round(nx_risk(e["risk"]) / R, prec), R)
             if qty <= 0:
-                why("N5", sym, "setup skipped: quantity rounds to 0")
+                why("N5", sym, "setup skipped: below BingX minimum order even at 6% risk")
                 continue
             k["setup kept"] += 1
             lev = _nx_lev(e, sym, R / poc)
@@ -13751,7 +13757,13 @@ def nx_n5_pending():
                 # earlier kept the old size) and check the ceiling WITH this order's own margin.
                 try:
                     _R = abs(p["entry"] - p["sl"])
-                    _q = round(nx_risk(e["risk"]) / _R, symbol_precision.get(sym, 4)) if _R > 0 else 0
+                    _q = nx_min_qty(sym, round(nx_risk(e["risk"]) / _R, symbol_precision.get(sym, 4)), _R) if _R > 0 else 0
+                    if _q <= 0:
+                        with NX_LOCK:
+                            e["pending"].pop(sym, None)
+                        why("N5", sym, "setup dropped: below BingX minimum order even at 6% risk")
+                        nx_save()
+                        continue
                     if _q > 0:
                         p["qty"] = _q
                         p["lev"] = _nx_lev(e, sym, _R / p["entry"])
@@ -13857,6 +13869,24 @@ def nx_manage():
 
 # ---------------------------------------------------------------- loop
 NX_RISK_PCT = 0.03          # 2026-12-08: max loss per trade = 3% of live equity
+NX_MIN_BUMP_PCT = 0.06      # 2026-12-09: if 3% risk is below BingX's minimum order, the minimum is used
+                            # as long as its risk stays <= 6% of equity; otherwise the signal is skipped
+
+
+def nx_min_qty(sym, qty, R):
+    """Returns qty raised to BingX's minimum order size when that keeps the risk <= 6% of equity,
+    else 0 (skip). R = price distance entry->stop."""
+    _load_price_prec()
+    mq = float(symbol_min_qty.get(sym, 0) or 0)
+    if mq <= 0 or qty >= mq:
+        return qty
+    try:
+        cap = nx_cap()
+    except Exception:
+        cap = None
+    if cap and mq * R <= NX_MIN_BUMP_PCT * cap:
+        return mq
+    return 0
 _NX_BASE = {"n2z_risk": None, "n3_notional": None}
 
 

@@ -12324,7 +12324,7 @@ def _n_handle_cmd(text):
 # ============================================================================
 N4 = {
     "tag": "n4", "name": "N4",
-    "on": AUTO_RESUME_ON_START,
+    "on": False,   # 2026-12-08 RETIRED here: Faisal moved N4 to its own bot (VM omee-n4-live, separate sub-account, 5-min exit)
     "notional": float(os.environ.get("N4_NOTIONAL", 50)),
     "lev": int(os.environ.get("N4_LEV", 5)),
     "max_concurrent": int(os.environ.get("N4_MAX_OPEN", 10)),
@@ -12726,8 +12726,7 @@ _orig4_n_cmd_start = _n_cmd_start
 
 def _n_cmd_start(_on):
     _orig4_n_cmd_start(_on)
-    N4["on"] = True
-    _on.append("N4 LIVE (funding-farmer short)")
+    N4["on"] = False   # 2026-12-08: N4 retired in this bot (runs on the VM bot omee-n4-live)
 
 
 _orig4_n_cmd_stop = _n_cmd_stop
@@ -12744,6 +12743,9 @@ _orig4_n_handle_cmd = _n_handle_cmd
 def _n_handle_cmd(text):
     t = text.strip().lower()
     if t in ("/n4_start", "/n4_stop"):
+        N4["on"] = False   # 2026-12-08: N4 retired in this bot (runs on the VM bot omee-n4-live); open trades keep their exits
+        send_tg("N4 is retired in this bot. It now runs as its own bot on the VM (separate sub-account, 5-min exit). Open N4 trades here keep their +8% stop and time exit.")
+        return True
         N4["on"] = t.endswith("start")
         send_tg("N4 " + ("ON (live orders, $%.0f notional, %dx, cap %d)" % (N4["notional"], N4["lev"], N4["max_concurrent"])
                          if N4["on"] else "OFF (open trades keep their +8% stop and time exit)"))

@@ -13225,6 +13225,7 @@ def _nx_market_open(e, sym, side, sl, tp, risk, extra=None, tp_qty_frac=1.0):
         _nx_msg_signal(e, sym, side, px, sl, tp, "price already beyond the stop")
         return "bad stop"
     prec = symbol_precision.get(sym, 4)
+    risk = nx_risk(risk)
     qty = round(risk / dist, prec)
     if qty <= 0:
         _nx_msg_signal(e, sym, side, px, sl, tp, "qty rounds to 0")
@@ -13666,7 +13667,7 @@ def nx_n5_scan(bar4_ts):
                 continue
             found += 1
             prec = symbol_precision.get(sym, 4)
-            qty = round(e["risk"] / R, prec)
+            qty = round(nx_risk(e["risk"]) / R, prec)
             if qty <= 0:
                 why("N5", sym, "setup skipped: quantity rounds to 0")
                 continue
@@ -13840,6 +13841,36 @@ def nx_manage():
 
 
 # ---------------------------------------------------------------- loop
+NX_RISK_PCT = 0.03          # 2026-12-08: max loss per trade = 3% of live equity
+_NX_BASE = {"n2z_risk": None, "n3_notional": None}
+
+
+def nx_risk(base):
+    """2026-12-08: the account holds ~$16-33, but sizes were set for $200 ($10 risk = 30-60% of the
+    account per stop). Every trade now risks at most 3% of live equity (base size stays the ceiling)."""
+    try:
+        cap = nx_cap()
+    except Exception:
+        cap = None
+    if not cap:
+        return base
+    return min(base, NX_RISK_PCT * cap)
+
+
+def nx_scale_legacy():
+    """Same 3% cap for N2 (risk-based) and N3 (fixed notional, stop +30% -> loss = 0.30 x notional)."""
+    try:
+        if _NX_BASE["n2z_risk"] is None:
+            _NX_BASE["n2z_risk"] = float(N2Z["risk"])
+            _NX_BASE["n3_notional"] = float(N3["notional"])
+        cap = nx_cap()
+        if cap:
+            N2Z["risk"] = min(_NX_BASE["n2z_risk"], NX_RISK_PCT * cap)
+            N3["notional"] = min(_NX_BASE["n3_notional"], NX_RISK_PCT * cap / N3["stop_pct"])
+    except Exception as ex:
+        print(f"[NX SCALE] {ex}")
+
+
 def nx_loop():
     time.sleep(120)
     last_man = 0.0
@@ -13847,6 +13878,7 @@ def nx_loop():
         try:
             now_ms = int(time.time() * 1000)
             hour_ts = now_ms // NX_H1 * NX_H1 - NX_H1          # open time of the 1h bar that just closed
+            nx_scale_legacy()
             if NX_STATE["done_hour"] != hour_ts and now_ms - (hour_ts + NX_H1) >= 25000:
                 if now_ms - (hour_ts + NX_H1) > 1800000:
                     NX_STATE["done_hour"] = hour_ts            # restart late in the hour: wait for the next close

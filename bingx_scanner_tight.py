@@ -13106,7 +13106,12 @@ def nx_margin_used():
                 tot += float(t["qty"]) * float(t["entry"]) / max(1.0, float(t.get("lev", 1)))
             except Exception:
                 pass
+    # 2026-12-09: only N5 limits that actually REST on BingX (have an order id) hold margin.
+    # Before, 4 unplaced N5 setups (sized at the old $10 risk) were counted as ~$23 "in use", the
+    # ceiling read "in use $27 of $20" and every N1/N5/N6/N7 entry was refused from 12-08 00:00 on.
     for t in list(NX["n5"]["pending"].values()):
+        if not t.get("oid"):
+            continue
         try:
             tot += float(t["qty"]) * float(t["entry"]) / max(1.0, float(t.get("lev", 1)))
         except Exception:
@@ -13742,9 +13747,19 @@ def nx_n5_pending():
                     continue
                 if p.get("retry_at", 0) > now:
                     continue
-                if nx_margin_used() > nx_cap():                 # this pending order is already counted
-                    continue
+                # 2026-12-09: re-size at placement time with today's 3%-of-equity risk (setups made
+                # earlier kept the old size) and check the ceiling WITH this order's own margin.
+                try:
+                    _R = abs(p["entry"] - p["sl"])
+                    _q = round(nx_risk(e["risk"]) / _R, symbol_precision.get(sym, 4)) if _R > 0 else 0
+                    if _q > 0:
+                        p["qty"] = _q
+                        p["lev"] = _nx_lev(e, sym, _R / p["entry"])
+                except Exception:
+                    pass
                 need = p["qty"] * p["entry"] / max(1, p["lev"])
+                if nx_margin_used() + need > nx_cap():
+                    continue
                 avail = get_available_margin()
                 if avail is not None and avail < need * 1.15:
                     p["retry_at"] = now + 900

@@ -14227,6 +14227,14 @@ NP_START = 200.0
 NP = {"open": {}, "pending": {}, "closed": [], "start_ts": time.time()}
 NP_LOCK = _threading.RLock()
 NP_COST, NP_SLIP = 0.0007, 0.0005
+NP_CAPS = {"N6": 10}   # paper keeps the spec cap even when the live cap is lowered
+
+
+# 2026-12-09: LIVE N6 cap 10 -> 3. Backtest n6_cap (BingX live 1h + Binance 2y, 0.20% slip): N6 trades come in
+# correlated clusters (up to 82 open at once uncapped); at cap 10 max drawdown was $138-184 at $3 risk vs
+# +$1.2-1.9/wk profit, at cap 3 $58-62. On a ~$20 live account one alt bounce hits every open short at once.
+# Risk control only; the signal rules are unchanged and paper keeps trading N6 at cap 10.
+NX["n6"]["max_concurrent"] = 3
 
 
 def np_equity():
@@ -14269,7 +14277,7 @@ def _np_admit(e, sym, side, entry, sl, risk):
         return None, "coin already in a paper trade"
     n_eng = sum(1 for t in NP["open"].values() if t["eng"] == e["name"]) + \
             sum(1 for t in NP["pending"].values() if t["eng"] == e["name"])
-    if n_eng >= e["max_concurrent"]:
+    if n_eng >= NP_CAPS.get(e["name"], e["max_concurrent"]):
         return None, "paper engine cap full"
     R = abs(entry - sl)
     if R <= 0:

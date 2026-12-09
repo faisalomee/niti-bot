@@ -13219,6 +13219,8 @@ def _nx_gate(e, sym, side, entry, sl, tp, need_margin):
     _ev = nx_event_pause()
     if _ev:
         return f"event pause: {_ev}"
+    if e["name"] in NX_LIVE_PAUSED:
+        return f"{e['name']} live paused, paper only ({NX_LIVE_PAUSED[e['name']]})"
     if not e["on"]:
         return f"{e['name']} is OFF"
     if sym in e["open"] or sym in e.get("pending", {}):
@@ -13904,6 +13906,14 @@ NX_EVENT_PAUSES = [
     (datetime(2026, 12, 9, 18, 30, tzinfo=timezone.utc).timestamp(),
      datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc).timestamp(), "FOMC 9 Dec (08:00 NZ decision, 08:30 press conf.)"),
 ]
+
+
+# 2026-12-09: N6 LIVE entries paused (paper keeps trading every N6 signal at full spec).
+# Evidence: n6_limit2 omee (Binance 2y + BingX live 1h, strict fill, cap 3): N6 signals do NOT beat a matched
+# random short on another coin at the same time (control equal or better in every period), at market or limit
+# entry. Live: 4 N6 closes, all losses. Paper 12-09: 7 N6 stops (~-$3 each) in one alt bounce.
+# Open N6 positions keep their exchange stops/TPs. Re-enable only after a fix passes omee.
+NX_LIVE_PAUSED = {"N6": "no edge over matched control in the 12-09 omee"}
 
 
 def nx_event_pause(now=None):

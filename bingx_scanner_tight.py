@@ -10771,6 +10771,10 @@ def n2z_scan(bar_ts):
             continue
         if n2z_open(sym, s, bar_ts) == "opened":
             opened += 1
+    try:
+        why_funnel("N2", bar_ts, [("movers checked", len(cands)), ("zone-sweep signal", len(sigs)), ("opened", opened)])
+    except Exception:
+        pass
     N2Z["last_note"] = (f"{datetime.fromtimestamp(bar_ts / 1000 + 900, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
                         f"{len(cands)} movers checked, {len(sigs)} signal(s), {opened} opened")
     if sigs:
@@ -14187,7 +14191,7 @@ def nx_orphan_sweep():
 
 
 # ============================================================================
-# 2026-12-09  NP = $200 PAPER ACCOUNT for the N-set (N1, N5, N6, N7)
+# 2026-12-09  NP = $200 PAPER ACCOUNT for the N-set (N1, N2, N3, N5, N6, N7)
 # Every signal that reaches the order step is ALSO traded on paper at the engine's FULL spec risk
 # (N1/N6/N7 $3, N5 $10) on a virtual $200 account - whether the live account opened it or not
 # (live may refuse on margin / 3% cap / minimum order). Shows what the set earns with real margin.
@@ -14426,7 +14430,7 @@ def np_summary():
     days = max(1e-9, (time.time() - NP["start_ts"]) / 86400.0)
     out = [f"N-PAPER ($200, full spec size) since {datetime.fromtimestamp(NP['start_ts'], timezone.utc).strftime('%m-%d %H:%M')} UTC "
            f"({days:.1f} days): equity ${np_equity():.2f}"]
-    for name in ("N1", "N5", "N6", "N7"):
+    for name in ("N1", "N2", "N3", "N5", "N6", "N7"):
         rows = [x for x in C if x["eng"] == name]
         n = len(rows)
         if not n:
@@ -14435,7 +14439,7 @@ def np_summary():
         w = sum(1 for x in rows if x["pnl"] > 0)
         p = sum(x["pnl"] for x in rows)
         out.append(f"  {name}: {n} closed | win {100.0 * w / n:.0f}% | {'+' if p >= 0 else '-'}${abs(p):.2f} | "
-                   f"{n / days * 7:.1f} trades/wk | open {sum(1 for t in NP['open'].values() if t['eng'] == name)}")
+                   f"{(f'{n / days * 7:.1f} trades/wk' if days >= 1 else 'trades/wk after day 1')} | open {sum(1 for t in NP['open'].values() if t['eng'] == name)}")
     missed = [x for x in C if x.get("live") not in ("opened",)]
     if missed:
         mp = sum(x["pnl"] for x in missed)
@@ -14463,6 +14467,138 @@ def np_loop():
         except Exception as ex:
             print(f"[NPAPER LOOP] {ex}")
         time.sleep(60)
+
+
+
+# ---- 2026-12-09 N-PAPER part 2: N2 (zone sweep long) and N3 (thin spike short) ----------------
+# Paper takes every N2/N3 signal that passed the strategy filters, including those the live account
+# refused for capacity (margin, cap, coin busy, rejected, too small). Not taken: engine OFF, bot late,
+# N2 crash filter (strategy rules). Sizes at full spec: N2 $6 risk (stop 5 ATR, TP 3R, 12h),
+# N3 $30 notional 2x (stop +30%, TP pre-spike close, 48h).
+_NP_CAPACITY_WORDS = ("margin", "cap full", "already", "busy", "coin already used", "rejected", "qty", "minimum")
+
+
+def _np_open_generic(e, sym, side, px, sl, tp, risk, exit_due, live):
+    try:
+        with NP_LOCK:
+            a, why_ = _np_admit(e, sym, side, px, sl, risk)
+            if not a:
+                print(f"[NPAPER] {e['name']} {sym} {side} skipped: {why_}")
+                return
+            NP["open"][sym] = {"eng": e["name"], "sym": sym, "side": side, "entry": px, "sl": sl, "sl0": sl, "tp": tp,
+                               "qty": a["qty"], "qty0": a["qty"], "lev": a["lev"], "R": a["R"], "risk": risk,
+                               "open_ts": time.time(), "exit_due": exit_due, "live": live, "tp2": None, "part": None,
+                               "peak": px, "armed": False, "realized": 0.0}
+        print(f"[NPAPER] OPEN {e['name']} {sym} {side} @ {px} SL {sl} TP {tp} risk ${risk:.2f} (live: {live}) "
+              f"| paper equity ${np_equity():.2f}")
+        np_save()
+    except Exception as ex:
+        print(f"[NPAPER {e.get('name')} {sym}] {ex}")
+
+
+def _np_e2():
+    return {"name": "N2", "max_concurrent": int(N2Z.get("max_concurrent", 16)), "lev": int(N2Z.get("max_lev", 20))}
+
+
+def _np_e3():
+    return {"name": "N3", "max_concurrent": int(N3.get("max_concurrent", 10)), "lev": int(N3.get("lev", 2))}
+
+
+def _np_n2(sym, side, atr, bar_ts, live):
+    px = get_current_price(sym)
+    if not px or atr <= 0:
+        return
+    d = 1 if side == "LONG" else -1
+    R = N2Z["sl_atr"] * atr
+    risk = float(_NX_BASE.get("n2z_risk") or N2Z["risk"])
+    _np_open_generic(_np_e2(), sym, side, px, px - d * R, px + d * N2Z["tp_r"] * R, risk,
+                     (int(bar_ts) + (N2Z["hold_bars"] + 1) * N2Z_BAR) / 1000.0, live)
+
+
+def _np_n3(sym, pre, bar_ts, live):
+    px = get_current_price(sym)
+    if not px:
+        return
+    notional = float(_NX_BASE.get("n3_notional") or N3["notional"])
+    sl = px * (1 + N3["stop_pct"])
+    tp = pre if px > pre else px * 0.97
+    _np_open_generic(_np_e3(), sym, "SHORT", px, sl, tp, notional * N3["stop_pct"],
+                     (int(bar_ts) + (N3["hold_h"] + 1) * N3_BAR) / 1000.0, live)
+
+
+_NP_CTX = {"n2": None, "n3": None}
+_np_orig_n2z_open = n2z_open
+
+
+def n2z_open(sym, sig, bar_ts):
+    _NP_CTX["n2"] = (sym, sig, bar_ts)
+    res = _np_orig_n2z_open(sym, sig, bar_ts)
+    _NP_CTX["n2"] = None
+    try:
+        if res != "no price" and N_CTRL.get("n2"):
+            _np_n2(sym, sig[0], sig[1], bar_ts, res)
+    except Exception as ex:
+        print(f"[NPAPER N2 HOOK] {ex}")
+    return res
+
+
+_np_orig_n2z_msg = _n2z_msg_signal
+
+
+def _n2z_msg_signal(sym, side, entry, sl, tp, qty, ap, r24, why_):
+    _np_orig_n2z_msg(sym, side, entry, sl, tp, qty, ap, r24, why_)
+    try:
+        # refusals from n2z_scan (not from inside n2z_open, which the n2z_open hook already papers)
+        if _NP_CTX["n2"] is None and N_CTRL.get("n2") and any(w in str(why_) for w in _NP_CAPACITY_WORDS):
+            R = abs(entry - sl)
+            atr = R / N2Z["sl_atr"] if N2Z["sl_atr"] else 0
+            bar_ts = int(time.time() * 1000) // N2Z_BAR * N2Z_BAR - N2Z_BAR
+            _np_n2(sym, side, atr, bar_ts, f"refused: {why_}")
+    except Exception as ex:
+        print(f"[NPAPER N2 MSG HOOK] {ex}")
+
+
+_np_orig_n3_open = n3_open
+
+
+def n3_open(sym, sig, bar_ts):
+    _NP_CTX["n3"] = (sym, sig, bar_ts)
+    res = _np_orig_n3_open(sym, sig, bar_ts)
+    _NP_CTX["n3"] = None
+    try:
+        if res != "no price" and N3.get("on"):
+            _np_n3(sym, sig[4], bar_ts, res)
+    except Exception as ex:
+        print(f"[NPAPER N3 HOOK] {ex}")
+    return res
+
+
+_NP_N3_PRE = {}
+_np_orig_n3_signal = n3_signal
+
+
+def n3_signal(bars, bar_ts):
+    s = _np_orig_n3_signal(bars, bar_ts)
+    try:
+        if s:
+            _NP_N3_PRE[(round(s[0], 6), round(s[1], 6))] = s[3]      # (r4, r1) -> pre-spike close
+    except Exception:
+        pass
+    return s
+
+
+_np_orig_n3_msg = _n3_msg_signal
+
+
+def _n3_msg_signal(sym, px, r4, r1, why_):
+    _np_orig_n3_msg(sym, px, r4, r1, why_)
+    try:
+        if _NP_CTX["n3"] is None and N3.get("on") and any(w in str(why_) for w in _NP_CAPACITY_WORDS):
+            pre = _NP_N3_PRE.get((round(r4, 6), round(r1, 6))) or px / (1 + max(r1, 0.12))
+            bar_ts = int(time.time() * 1000) // N3_BAR * N3_BAR - N3_BAR
+            _np_n3(sym, pre, bar_ts, f"refused: {why_}")
+    except Exception as ex:
+        print(f"[NPAPER N3 MSG HOOK] {ex}")
 
 
 _np_prev_status = nx_status_lines

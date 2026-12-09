@@ -13201,6 +13201,9 @@ def _nx_msg_signal(e, sym, side, entry, sl, tp, why):
 
 def _nx_gate(e, sym, side, entry, sl, tp, need_margin):
     """Common pre-trade checks. Returns None if the trade may open, else the reason."""
+    _ev = nx_event_pause()
+    if _ev:
+        return f"event pause: {_ev}"
     if not e["on"]:
         return f"{e['name']} is OFF"
     if sym in e["open"] or sym in e.get("pending", {}):
@@ -13873,6 +13876,21 @@ def nx_manage():
 
 # ---------------------------------------------------------------- loop
 NX_RISK_PCT = 0.03          # 2026-12-08: max loss per trade = 3% of live equity
+# 2026-12-09: no NEW live entries around high-impact US macro events (FOMC decision + press conference).
+# Existing positions keep their exchange stops; N5 resting limits are pulled during the window.
+# The $200 paper account keeps trading through the window, so it shows what the pause cost or saved.
+NX_EVENT_PAUSES = [
+    (datetime(2026, 12, 9, 18, 30, tzinfo=timezone.utc).timestamp(),
+     datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc).timestamp(), "FOMC 9 Dec (08:00 NZ decision, 08:30 press conf.)"),
+]
+
+
+def nx_event_pause(now=None):
+    now = now or time.time()
+    for a, b, name in NX_EVENT_PAUSES:
+        if a <= now < b:
+            return name
+    return None
 NX_MIN_BUMP_PCT = 0.06      # 2026-12-09: if 3% risk is below BingX's minimum order, the minimum is used
                             # as long as its risk stays <= 6% of equity; otherwise the signal is skipped
 
@@ -14600,6 +14618,48 @@ def _n3_msg_signal(sym, px, r4, r1, why_):
     except Exception as ex:
         print(f"[NPAPER N3 MSG HOOK] {ex}")
 
+
+
+# ---- 2026-12-09 event pause for N2 / N3 live entries and N5 resting limits (paper unaffected) ----
+_ev_orig_n2_live = _np_orig_n2z_open
+
+
+def _np_orig_n2z_open(sym, sig, bar_ts):
+    _ev = nx_event_pause()
+    if _ev:
+        globals()["why"]("N2", sym, f"signal not opened: event pause ({_ev})")
+        return "event pause"
+    return _ev_orig_n2_live(sym, sig, bar_ts)
+
+
+_ev_orig_n3_live = _np_orig_n3_open
+
+
+def _np_orig_n3_open(sym, sig, bar_ts):
+    _ev = nx_event_pause()
+    if _ev:
+        globals()["why"]("N3", sym, f"spike not opened: event pause ({_ev})")
+        return "event pause"
+    return _ev_orig_n3_live(sym, sig, bar_ts)
+
+
+_ev_orig_n5_pending = nx_n5_pending
+
+
+def nx_n5_pending():
+    _ev = nx_event_pause()
+    if not _ev:
+        return _ev_orig_n5_pending()
+    # Run the normal manager with N5 seen as OFF: it still detects fills (and places their stop/TP),
+    # pulls every resting limit, and places none. Then restore the switch.
+    e = NX["n5"]
+    was_on = e["on"]
+    try:
+        e["on"] = False
+        _ev_orig_n5_pending()
+    finally:
+        e["on"] = was_on
+        nx_save()
 
 _np_prev_status = nx_status_lines
 

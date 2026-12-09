@@ -10570,7 +10570,7 @@ def n2z_open(sym, sig, bar_ts):
     if not px or R <= 0:
         return "no price"
     prec = symbol_precision.get(sym, 4)
-    qty = round(N2Z["risk"] / R, prec)
+    qty = nx_min_qty(sym, round(N2Z["risk"] / R, prec), R)      # 2026-12-09: respect BingX minimum order
     ap = n2z_aplus(sym, bar_ts, level, atr)
     sl0, tp0 = px - d * R, px + d * N2Z["tp_r"] * R
     if qty <= 0:
@@ -12023,8 +12023,10 @@ def n3_open(sym, sig, bar_ts):
         return "no price"
     prec = symbol_precision.get(sym, 4)
     qty = round(N3["notional"] / px, prec)
+    # 2026-12-09: ALLO N3 was rejected (min 12.199, bot sent 10.048 after the 3% scale-down)
+    qty = nx_min_qty(sym, qty, px * N3["stop_pct"])
     if qty <= 0:
-        _n3_msg_signal(sym, px, r4, r1, "qty rounds to 0")
+        _n3_msg_signal(sym, px, r4, r1, "below BingX minimum order even at 6% risk")
         return "qty0"
     lev = max(1, min(N3["lev"], int(symbol_max_lev.get(sym, N3["lev"]) or N3["lev"])))
     need = qty * px / lev

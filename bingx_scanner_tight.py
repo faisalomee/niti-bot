@@ -13470,6 +13470,12 @@ def nx_n7_scan(hour_ts):
 def _nx_rk_state(sym):
     """EMA SCALP by RK (Strategy 2, ADX 20 rising) on closed 2h bars -> last state (+1 Buy, -1 Sell, 0)."""
     bars = _nx_bars(sym, "2h", 1000, NX_H2)
+    for _try in range(2):                                    # 2026-12-09: BingX 100410 "retry later" lost N6 candidates; retry
+        if len(bars) >= 300:
+            break
+        time.sleep(2.0 + 2.0 * _try)
+        bars = _nx_bars(sym, "2h", 1000, NX_H2)
+        print(f"[N6 RK] {sym} 2h retry {_try + 1}: got {len(bars)} bars")
     if len(bars) < 300:
         return None
     O = [b[1] for b in bars]; H = [b[2] for b in bars]; L = [b[3] for b in bars]; C = [b[4] for b in bars]

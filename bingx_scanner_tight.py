@@ -9037,7 +9037,20 @@ def place_limit_entry(symbol, side, pos_side, price, qty):
 
 
 def get_income_pnl(symbol, start_ms):
-    """Realized PnL + fees + funding for `symbol` since start_ms, from BingX. None on failure."""
+    """2026-12-09: BingX posts the REALIZED_PNL income row a few seconds after a close. Called right after a
+    market close, the old version summed only fees/funding (BTW N2 +$0.55 journalled as +$0.03, HBAR -$2.9 as
+    -$0.03). Now: retry up to 3x (4 s apart) until a realized-PnL row exists; without one return None so the
+    caller uses its price-based estimate."""
+    for _try in range(3):
+        v, has_real = _get_income_pnl_once(symbol, start_ms)
+        if v is not None and has_real:
+            return v
+        time.sleep(4)
+    return None
+
+
+def _get_income_pnl_once(symbol, start_ms):
+    """(total, has_realized_row) or (None, False) on failure."""
     try:
         params = build_signed_params({"symbol": symbol, "startTime": int(start_ms),
                                       "endTime": int(time.time() * 1000) + 60000, "limit": 1000})
@@ -9046,20 +9059,22 @@ def get_income_pnl(symbol, start_ms):
         rows = r.get("data")
         if not isinstance(rows, list):
             return None
-        tot, seen = 0.0, False
+        tot, seen, real = 0.0, False, False
         for x in rows:
             if str(x.get("symbol")) != symbol:
                 continue
             _it = str(x.get("incomeType", "")).upper()
+            if "REALIZED" in _it or "LIQUID" in _it or "CLOSE" in _it or "INSURANCE" in _it:
+                real = True
             # 2026-12-07: liquidation losses come under their own income type (HBAR N6 liquidation was
             # journalled as -$0.03). Count everything on the symbol except transfers / bonuses.
             if not any(w in _it for w in ("TRANSFER", "BONUS", "COUPON", "TRIAL", "WELFARE", "AIRDROP")):
                 tot += float(x.get("income", 0) or 0)
                 seen = True
-        return tot if seen else None
+        return (tot if seen else None), real
     except Exception as e:
         print(f"[INCOME {symbol}] {e}")
-        return None
+        return None, False
 
 
 def _closed_only(cs, bar_ms):

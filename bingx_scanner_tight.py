@@ -435,6 +435,15 @@ def get_candles(symbol, limit=350, interval="15m", end_time=None):
     url = BASE_URL + "/openApi/swap/v3/quote/klines"
     r = requests.get(url, params=params,
                      headers={"X-BX-APIKEY": API_KEY}, timeout=10).json()
+    # 2026-12-13: BingX answers code 100410 ("retry later") with an EMPTY data list, which used to pass as
+    # "no bars" and silently dropped signals (UMA N3 12-10 09:00 UTC, +45% spike, never seen). Retry twice.
+    for _try in range(2):
+        if not (isinstance(r, dict) and r.get("code") == 100410 and not r.get("data")):
+            break
+        time.sleep(1.0 + 1.5 * _try)
+        r = requests.get(url, params=build_signed_params({k: v_ for k, v_ in params.items()
+                                                          if k not in ("timestamp", "signature")}),
+                         headers={"X-BX-APIKEY": API_KEY}, timeout=10).json()
     candles = r.get("data", [])
     # ---- Diagnostic logging (added 2026-07-11) ----
     # get_candles() used to fail silently: any non-list/empty "data" (rate-limit

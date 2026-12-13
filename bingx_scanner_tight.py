@@ -13719,7 +13719,7 @@ def nx_n5_scan(bar4_ts):
                 continue
             found += 1
             prec = symbol_precision.get(sym, 4)
-            qty = nx_min_qty(sym, round(nx_risk(e["risk"]) / R, prec), R)
+            qty = nx_min_qty(sym, round(nx_risk(e["risk"], NX_RISK_PCT_GOOD) / R, prec), R)
             if qty <= 0:
                 why("N5", sym, "setup skipped: below BingX minimum order even at 6% risk")
                 continue
@@ -13798,7 +13798,7 @@ def nx_n5_pending():
                 # earlier kept the old size) and check the ceiling WITH this order's own margin.
                 try:
                     _R = abs(p["entry"] - p["sl"])
-                    _q = nx_min_qty(sym, round(nx_risk(e["risk"]) / _R, symbol_precision.get(sym, 4)), _R) if _R > 0 else 0
+                    _q = nx_min_qty(sym, round(nx_risk(e["risk"], NX_RISK_PCT_GOOD) / _R, symbol_precision.get(sym, 4)), _R) if _R > 0 else 0
                     if _q <= 0:
                         with NX_LOCK:
                             e["pending"].pop(sym, None)
@@ -13991,7 +13991,11 @@ def nx_min_qty(sym, qty, R):
 _NX_BASE = {"n2z_risk": None, "n3_notional": None}
 
 
-def nx_risk(base):
+NX_RISK_PCT_GOOD = 0.15     # 2026-12-14 Faisal: "j strategy valo result dicche okhane mirgin barai dau" -> N3 and N5
+                            # (positive in the most bull+bear years, N3 best live/paper) risk 15% of equity, others 10%
+
+
+def nx_risk(base, pct=None):
     """2026-12-08: the account holds ~$16-33, but sizes were set for $200 ($10 risk = 30-60% of the
     account per stop). Every trade now risks at most 3% of live equity (base size stays the ceiling)."""
     try:
@@ -14000,7 +14004,7 @@ def nx_risk(base):
         cap = None
     if not cap:
         return base
-    return min(base, NX_RISK_PCT * cap)
+    return min(base, (pct or NX_RISK_PCT) * cap)
 
 
 def nx_scale_legacy():
@@ -14012,7 +14016,7 @@ def nx_scale_legacy():
         cap = nx_cap()
         if cap:
             N2Z["risk"] = min(_NX_BASE["n2z_risk"], NX_RISK_PCT * cap)
-            N3["notional"] = min(_NX_BASE["n3_notional"], NX_RISK_PCT * cap / N3["stop_pct"])
+            N3["notional"] = min(_NX_BASE["n3_notional"], NX_RISK_PCT_GOOD * cap / N3["stop_pct"])
     except Exception as ex:
         print(f"[NX SCALE] {ex}")
 

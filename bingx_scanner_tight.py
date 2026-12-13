@@ -13741,13 +13741,13 @@ def nx_n5_scan(bar4_ts):
 
 
 def nx_n5_pending():
-    """Keeps each N5 limit on the exchange only while the switch is ON (breadth > 50%);
+    """Keeps each N5 limit on the exchange only while the switch is ON (yesterday's Fear & Greed > 22, 2026-12-13);
     detects fills and then places the stop and the 1.5R TP."""
     e = NX["n5"]
     if not e["pending"]:
         return
     br = NXB["value"]
-    switch = br is not None and br > 0.50
+    switch = n5_switch_on(br)
     now = time.time()
     for sym, p in list(e["pending"].items()):
         try:
@@ -13913,6 +13913,40 @@ NX_RISK_PCT = 0.03          # 2026-12-08: max loss per trade = 3% of live equity
 # 2026-12-09: no NEW live entries around high-impact US macro events (FOMC decision + press conference).
 # Existing positions keep their exchange stops; N5 resting limits are pulled during the window.
 # The $200 paper account keeps trading through the window, so it shows what the pause cost or saved.
+# ---------------------------------------------------------------- N5 switch: Fear & Greed (2026-12-13)
+# Binance 2021-2026 yearly test of the N5 trade list: the old switch (breadth > 50%) LOST in 2022 (-43R) and 2024 (-32R).
+# Switch ON only while yesterday's Fear & Greed > 22 is positive in all 6 years (+3/+23/+18/+40/+124/+97 R), 19/24
+# quarters positive, plateau 20-30; on BingX Dec25-Dec26 +33.8R vs +21.7R for the breadth switch at a similar count.
+N5_FNG_MIN = 22
+_FNG = {"v": None, "day": None, "ts": 0}
+
+
+def fng_yesterday():
+    """Fear & Greed value of the last COMPLETED UTC day (alternative.me), cached 1h. None if unavailable."""
+    now = time.time()
+    if now - _FNG["ts"] < 3600 and _FNG["v"] is not None:
+        return _FNG["v"]
+    try:
+        r = requests.get("https://api.alternative.me/fng/?limit=3", timeout=10).json()
+        today0 = int(now // 86400) * 86400
+        for row in r.get("data", []):
+            if int(row["timestamp"]) < today0:
+                _FNG.update(v=int(row["value"]), day=int(row["timestamp"]), ts=now)
+                return _FNG["v"]
+    except Exception as ex:
+        print(f"[FNG] fetch failed: {ex}")
+    _FNG["ts"] = now - 3000            # retry in ~10 min, keep the last value if any
+    return _FNG["v"]
+
+
+def n5_switch_on(br):
+    """N5 limits rest / fill only while this is True. Falls back to the old breadth > 50% switch if F&G is unavailable."""
+    f = fng_yesterday()
+    if f is None:
+        return br is not None and br > 0.50
+    return f > N5_FNG_MIN
+
+
 NX_EVENT_PAUSES = [
     (datetime(2026, 12, 9, 18, 30, tzinfo=timezone.utc).timestamp(),
      datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc).timestamp(), "FOMC 9 Dec (08:00 NZ decision, 08:30 press conf.)"),
@@ -14058,7 +14092,7 @@ def nx_status_lines():
     out = [f"Breadth: {NXB['note']} | account: margin in use ${nx_margin_used():.0f} / ${nx_cap():.0f}",
            nx_capitulation()[1]]
     desc = {"n1": "funding squeeze SHORT 1h, stop 5 ATR, TP 0.4R, 48h",
-            "n5": "4h AMD, limit at box POC, TP 1.5R, ON only breadth > 50%",
+            "n5": "4h AMD, limit at box POC, TP 1.5R, ON only while yesterday Fear&Greed > 22",
             "n6": "EMA40 pullback SHORT + RK 2h Sell, stop 3 ATR, 50% at 0.75R, TP 4R, ON only breadth > 70%",
             "n7": "deep-dip LONG 1h, stop 8x ATR/2, trail +5%/1.5%, 4 days"}
     for k, e in NX.items():
@@ -14418,14 +14452,14 @@ def _np_close(sym, t, px, why_, frac=1.0):
 def np_tick():
     now = time.time()
     br = NXB.get("value")
-    # N5 paper limits: fill only while the switch is on (breadth > 50%), like live
+    # N5 paper limits: fill only while the switch is on (Fear & Greed > 22), like live
     for sym, p in list(NP["pending"].items()):
         try:
             if now >= p["expire"]:
                 with NP_LOCK:
                     NP["pending"].pop(sym, None)
                 continue
-            if br is None or br <= 0.50:
+            if not n5_switch_on(br):
                 p["chk"] = now
                 continue
             lo, hi, last = _np_range(sym, p.get("chk", p["placed"]), p["placed"])

@@ -13671,7 +13671,7 @@ def _nx_n5_signal(bars, br_sig):
             i += 1
             continue
         if e_ == n - 1:
-            if br_sig is None or not ((side == 1 and br_sig < 0.25) or (side == -1 and br_sig > 0.75)):
+            if br_sig is None or not ((side == 1 and br_sig < 1 - N5_BT) or (side == -1 and br_sig > N5_BT)):
                 return None
             ext = min(L[i:e_ + 1]) if side == 1 else max(H[i:e_ + 1])
             sl = ext - side * 1.0 * atr[e_]
@@ -13685,10 +13685,10 @@ def nx_n5_scan(bar4_ts):
     e = NX["n5"]
     br = NXB["hist"].get(bar4_ts + NX_H4 - NX_H1)
     found = 0
-    if br is None or not (br > 0.75 or br < 0.25):
+    if br is None or not (br > N5_BT or br < 1 - N5_BT):
         e["last_note"] = (f"{datetime.fromtimestamp(bar4_ts / 1000 + 14400, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
                           f"breadth {'n/a' if br is None else f'{br * 100:.0f}%'} not extreme - no setups possible")
-        why_funnel("N5", bar4_ts, [("coins", len(NXC))], f"NO SCAN - breadth {'n/a' if br is None else f'{br * 100:.0f}%'} not > 75% / < 25%")
+        why_funnel("N5", bar4_ts, [("coins", len(NXC))], f"NO SCAN - breadth {'n/a' if br is None else f'{br * 100:.0f}%'} not > 70% / < 30%")
         return
     k = dict.fromkeys(("coins", "free", "4h bars ok", "AMD setup on this bar", "setup kept"), 0)
     for sym in list(NXC.keys()):
@@ -13918,6 +13918,9 @@ NX_RISK_PCT = 0.10          # 2026-12-14 Faisal ("mirgin thik kor"): max loss pe
 # Switch ON only while yesterday's Fear & Greed > 22 is positive in all 6 years (+3/+23/+18/+40/+124/+97 R), 19/24
 # quarters positive, plateau 20-30; on BingX Dec25-Dec26 +33.8R vs +21.7R for the breadth switch at a similar count.
 N5_FNG_MIN = 22
+# 2026-12-14: breadth threshold 0.75 -> 0.70. Binance 2021-2026 with F&G>22: more trades AND more $ in every year
+# (tr/wk 4.6/3.2/7.8/14.0/16.9/12.1 vs 3.4/2.9/6.1/11.8/15.7/8.5; $/wk +1.4/+6.4/+2.1/+22.8/+28.3/+20.2 vs +0.5/+5.0/+1.0/+9.5/+24.0/+18.2)
+N5_BT = 0.70
 _FNG = {"v": None, "day": None, "ts": 0}
 
 

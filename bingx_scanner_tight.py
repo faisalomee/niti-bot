@@ -13991,6 +13991,8 @@ def nx_min_qty(sym, qty, R):
 _NX_BASE = {"n2z_risk": None, "n3_notional": None}
 
 
+N3_NOTIONAL_USD = 20.0      # 2026-12-14 Faisal: "confident strategy te mirgin barau, 20 dollar dau" -> N3 (most confident) trades $20 notional
+                            # (stop +20% -> max loss ~$4 per trade + fees)
 NX_RISK_PCT_GOOD = 0.15     # 2026-12-14 Faisal: "j strategy valo result dicche okhane mirgin barai dau" -> N3 and N5
                             # (positive in the most bull+bear years, N3 best live/paper) risk 15% of equity, others 10%
 
@@ -14016,7 +14018,7 @@ def nx_scale_legacy():
         cap = nx_cap()
         if cap:
             N2Z["risk"] = min(_NX_BASE["n2z_risk"], NX_RISK_PCT * cap)
-            N3["notional"] = min(_NX_BASE["n3_notional"], NX_RISK_PCT_GOOD * cap / N3["stop_pct"])
+            N3["notional"] = min(_NX_BASE["n3_notional"], max(N3_NOTIONAL_USD, NX_RISK_PCT_GOOD * cap / N3["stop_pct"]))
     except Exception as ex:
         print(f"[NX SCALE] {ex}")
 

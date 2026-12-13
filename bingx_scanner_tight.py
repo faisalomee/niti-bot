@@ -13961,7 +13961,8 @@ NX_EVENT_PAUSES = [
 # random short on another coin at the same time (control equal or better in every period), at market or limit
 # entry. Live: 4 N6 closes, all losses. Paper 12-09: 7 N6 stops (~-$3 each) in one alt bounce.
 # Open N6 positions keep their exchange stops/TPs. Re-enable only after a fix passes omee.
-NX_LIVE_PAUSED = {"N6": "no edge over matched control in the 12-09 omee"}
+NX_LIVE_PAUSED = {"N6": "no edge over matched control in the 12-09 omee",
+                  "N1": "2026-12-14: live 9 trades net -$1.11 (wins avg +$0.24 vs losses avg -$0.58, TP 0.4R), paper -$6.38; loses in bull years; paper only until paper turns positive"}
 
 
 def nx_event_pause(now=None):

@@ -13909,7 +13909,7 @@ def nx_manage():
 
 
 # ---------------------------------------------------------------- loop
-NX_RISK_PCT = 0.03          # 2026-12-08: max loss per trade = 3% of live equity
+NX_RISK_PCT = 0.10          # 2026-12-14 Faisal ("mirgin thik kor"): max loss per trade 3% -> 10% of live equity (was ~$0.60, $1-margin trades)
 # 2026-12-09: no NEW live entries around high-impact US macro events (FOMC decision + press conference).
 # Existing positions keep their exchange stops; N5 resting limits are pulled during the window.
 # The $200 paper account keeps trading through the window, so it shows what the pause cost or saved.
@@ -13967,7 +13967,7 @@ def nx_event_pause(now=None):
         if a <= now < b:
             return name
     return None
-NX_MIN_BUMP_PCT = 0.06      # 2026-12-09: if 3% risk is below BingX's minimum order, the minimum is used
+NX_MIN_BUMP_PCT = 0.12      # 2026-12-09: if 3% risk is below BingX's minimum order, the minimum is used
                             # as long as its risk stays <= 6% of equity; otherwise the signal is skipped
 
 

@@ -11734,7 +11734,7 @@ N3 = {
     "max_concurrent": int(os.environ.get("N3_MAX_OPEN", 10)),
     "r4": 0.12, "r1": 0.12, "med24_min": -0.0086,
     "min_q24": 1e6, "max_bn_q7": 3e7, "bn_min_bars": 100,
-    "stop_pct": 0.30, "hold_h": 48, "cool_s": 86400,          # 2026-12-06 N3 FINAL: stop +30%, TP = pre-spike close
+    "stop_pct": 0.20, "hold_h": 48, "cool_s": 86400,          # 2026-12-14: stop +30% -> +20% (BingX Dec25-Dec26 59.0R vs 32.8R; Binance 2021-26 96R vs 86R, positive in 5/6 years vs 4/6). TP = pre-spike close
     "late_s": int(os.environ.get("N3_LATE_SECONDS", 600)),
     "open": {}, "cool": {}, "done_bars": [], "last_note": "",
 }

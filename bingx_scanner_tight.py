@@ -13940,7 +13940,7 @@ def nx_btc_guard(hour_ts):
                         pos = _positions_map() or {}
                     nx_finalize(e, sym, t, f"BTC guard (BTC 1h {r*100:+.1f}%)", pos)
         for sym, t in list(NP["open"].items()):
-            if t.get("eng") in ("N1", "N6") and t.get("side") == "SHORT":
+            if t.get("eng") in ("N1", "N6", "NT") and t.get("side") == "SHORT":
                 px = get_current_price(sym)
                 if px:
                     _np_close(sym, t, px, "btc-guard")
@@ -14080,7 +14080,7 @@ def nx_loop():
                     nx_breadth(hour_ts)
                     NX_STATE["done_hour"] = hour_ts
                     nx_btc_guard(hour_ts)
-                    for fn in (nx_n1_scan, nx_n7_scan, nx_n6_scan):
+                    for fn in (nx_n1_scan, nx_n7_scan, nx_n6_scan, nx_ntest_scan):
                         try:
                             fn(hour_ts)
                         except Exception as ex:
@@ -14648,6 +14648,51 @@ def _np_open_generic(e, sym, side, px, sl, tp, risk, exit_due, live):
         np_save()
     except Exception as ex:
         print(f"[NPAPER {e.get('name')} {sym}] {ex}")
+
+
+# ---- 2026-12-14 N-TEST (miner short) - PAPER ONLY --------------------------------------------------
+# Rule (miner, BingX 1h): SHORT when 12h return < -4.401% AND 24h return minus the cross-coin mean > +4.561%
+# AND funding < 0.0004%. Entry next 1h open, stop 3 x ATR24, TP 6 x ATR24, max 24h, cap 4, $20 notional,
+# plus the BTC guard (exit when a BTC 1h candle closes >= +2%). Backtest with guard, cap 4, $/wk at $20:
+# Binance 2021 +0.75, 2022 +0.18, 2023 +1.45, 2024 -0.78, 2025 +4.56, 2026 +8.62; BingX Nov25-Dec26 +2.19 (59% win).
+# Paper only until its paper record passes the live bar.
+NT_NOTIONAL = 20.0
+
+
+def _np_et():
+    return {"name": "NT", "max_concurrent": 4, "lev": 10}
+
+
+def nx_ntest_scan(hour_ts):
+    try:
+        r24 = {}
+        for sym, d in NXC.items():
+            if len(d["t"]) >= 30 and d["t"][-1] == hour_ts and d["c"][-25] > 0:
+                r24[sym] = d["c"][-1] / d["c"][-25] - 1
+        if len(r24) < 50:
+            return
+        mean24 = sum(r24.values()) / len(r24)
+        e = _np_et(); n = 0
+        for sym, x in r24.items():
+            d = NXC[sym]
+            r12 = d["c"][-1] / d["c"][-13] - 1
+            if not (r12 < -0.04401 and x - mean24 > 0.04561):
+                continue
+            f = get_funding_rate(sym)
+            if f is None or f >= 0.000004:
+                continue
+            trs = [max(d["h"][i] - d["l"][i], abs(d["h"][i] - d["c"][i - 1]), abs(d["l"][i] - d["c"][i - 1])) for i in range(-24, 0)]
+            atr = sum(trs) / 24.0
+            px = get_current_price(sym)
+            if not px or atr <= 0:
+                continue
+            sl, tp = px + 3 * atr, px - 6 * atr
+            risk = NT_NOTIONAL * 3 * atr / px
+            _np_open_generic(e, sym, "SHORT", px, sl, tp, risk, time.time() + 24 * 3600, "NT paper only")
+            n += 1
+        print(f"[NT] hour {datetime.fromtimestamp(hour_ts / 1000, timezone.utc):%m-%d %H:%M} scanned {len(r24)}, signals {n}")
+    except Exception as ex:
+        print(f"[NT SCAN] {ex}")
 
 
 def _np_e2():

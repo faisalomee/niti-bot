@@ -13436,9 +13436,23 @@ def nx_n1_scan(hour_ts):
 
 
 # ---------------------------------------------------------------- N7 deep-dip long (1h)
+# 2026-12-14 N7 market gate: open a deep-dip long only while the median liquid-alt 72h return >= -10%
+# (alts not in a broad multi-day crash). Binance R per year 2021-26 base -22.7/+1.0/+4.7/+29.7/-11.5/+30.3
+# -> gated +0.3/+0.5/+6.7/+10.9/+23.2/+30.7 (positive every year, win 71% -> 75%); BingX Dec25-Dec26
+# +39.2R -> +39.4R, 74% -> 76% win. Plateau: -3%..-7% also positive every year.
+N7_MED72_MIN = -0.10
+
+
+def nx_alt_med72(hour_ts):
+    v = sorted(d["c"][-1] / d["c"][-73] - 1 for d in NXC.values()
+               if len(d["t"]) >= 80 and d["t"][-1] == hour_ts and d["c"][-73] > 0)
+    return v[len(v) // 2] if len(v) >= 50 else None
+
+
 def nx_n7_scan(hour_ts):
     e = NX["n7"]
     sigs = 0
+    med72 = nx_alt_med72(hour_ts)
     k = dict.fromkeys(("dips waiting", "confirmed (close > dip high)", "stop 0.5..50%", "opened"), 0)
     # 1) confirmations for coins that hit the deep-dip mask one bar earlier
     for sym, w in list(e["watch"].items()):
@@ -13461,6 +13475,9 @@ def nx_n7_scan(hour_ts):
                 why("N7", sym, f"signal skipped: stop {((C[j] - sl) / C[j] * 100) if C[j] else 0:.1f}% away (allowed 0.5-50%)")
                 continue
             k["stop 0.5..50%"] += 1
+            if med72 is not None and med72 < N7_MED72_MIN:
+                why("N7", sym, f"signal skipped: alt median 72h {med72*100:.1f}% < {N7_MED72_MIN*100:.0f}% (market gate)")
+                continue
             sigs += 1
             due = (hour_ts + 97 * NX_H1) / 1000.0
             if _nx_market_open(e, sym, "LONG", sl, None, e["risk"], {"exit_due": due, "peak": C[j], "armed": False, "bar_ts": hour_ts}) == "opened":

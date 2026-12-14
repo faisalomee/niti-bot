@@ -13908,6 +13908,47 @@ def nx_manage():
                 print(f"[{e['name']} MANAGE {sym}] {ex}")
 
 
+# ---------------------------------------------------------------- BTC guardian (2026-12-14)
+# Faisal: the bot must look after open trades itself. Backtest (vm/guard_all.py, each engine's real trade list,
+# Binance 2021-2026 + BingX Dec25-Dec26, in R): closing N1/N6 SHORTS at the close of any 1h BTC candle that rose
+# >= +2% beat the plain exits in bull AND bear years:
+#   N1 sumR base -131/+36/-110/+64/+213/+344, BingX +41  ->  guard -72/+78/-74/+63/+213/+347, BingX +53
+#   N6 sumR base  -22/+175/-59/+127/+72/+123, BingX +288 ->  guard +133/+260/-26/+263/+50/+245, BingX +353
+# N3 / N7 showed no gain (kept unchanged). Live N1/N6 shorts are closed at market; paper the same at the last price.
+NX_BTC_GUARD = 0.02
+NX_BTC_GUARD_ENG = ("n1", "n6")
+
+
+def nx_btc_guard(hour_ts):
+    try:
+        cs_ = get_candles("BTC-USDT", limit=3, interval="1h")
+        bar = next((c for c in cs_ if int(c["time"]) == int(hour_ts)), None)
+        if bar is None:
+            return
+        r = float(bar["close"]) / float(bar["open"]) - 1
+        if r < NX_BTC_GUARD:
+            return
+        print(f"[BTC GUARD] BTC 1h candle {r*100:+.2f}% >= +{NX_BTC_GUARD*100:.0f}% -> closing N1/N6 shorts (live + paper)")
+        pos = None
+        for k in NX_BTC_GUARD_ENG:
+            e = NX.get(k)
+            if not e:
+                continue
+            for sym, t in list(e["open"].items()):
+                if t.get("side") == "SHORT":
+                    if pos is None:
+                        pos = _positions_map() or {}
+                    nx_finalize(e, sym, t, f"BTC guard (BTC 1h {r*100:+.1f}%)", pos)
+        for sym, t in list(NP["open"].items()):
+            if t.get("eng") in ("N1", "N6") and t.get("side") == "SHORT":
+                px = get_current_price(sym)
+                if px:
+                    _np_close(sym, t, px, "btc-guard")
+        np_save()
+    except Exception as ex:
+        print(f"[BTC GUARD] {ex}")
+
+
 # ---------------------------------------------------------------- loop
 NX_RISK_PCT = 0.10          # 2026-12-14 Faisal ("mirgin thik kor"): max loss per trade 3% -> 10% of live equity (was ~$0.60, $1-margin trades)
 # 2026-12-09: no NEW live entries around high-impact US macro events (FOMC decision + press conference).
@@ -14038,6 +14079,7 @@ def nx_loop():
                 elif nx_refresh_cache(hour_ts):
                     nx_breadth(hour_ts)
                     NX_STATE["done_hour"] = hour_ts
+                    nx_btc_guard(hour_ts)
                     for fn in (nx_n1_scan, nx_n7_scan, nx_n6_scan):
                         try:
                             fn(hour_ts)

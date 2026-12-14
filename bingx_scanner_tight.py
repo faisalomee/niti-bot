@@ -14084,6 +14084,34 @@ def nx_scale_legacy():
         print(f"[NX SCALE] {ex}")
 
 
+NX_AUTO_SEEN = {}
+
+
+def nx_auto_switch_shadow(hour_ts):
+    """SHADOW MODE (no effect on trading): logs what the live/paper auto-switch rule would do.
+    live -> paper: last 8 live closes net < 0 AND last 8 paper closes net < 0.
+    paper -> live: last 15 paper closes net > 0, win >= 55%, profit factor > 1.2 (N6 stays manual)."""
+    for X in ("N1", "N2", "N3", "N5", "N6", "N7"):
+        tags = (X.lower(), X.lower() + "z")
+        live = [c["pnl"] for c in N_CLOSED if c.get("tag") in tags][-8:]
+        pap = [c["pnl"] for c in list(NP["closed"]) if c.get("eng") == X]
+        paused = X in NX_LIVE_PAUSED
+        verdict = "keep"
+        if not paused:
+            if len(live) >= 8 and sum(live) < 0 and len(pap) >= 8 and sum(pap[-8:]) < 0:
+                verdict = "would PAUSE"
+        elif X != "N6" and len(pap) >= 15:
+            p15 = pap[-15:]
+            gw = sum(x for x in p15 if x > 0)
+            gl = -sum(x for x in p15 if x < 0)
+            if sum(p15) > 0 and sum(1 for x in p15 if x > 0) / 15.0 >= 0.55 and (gl == 0 or gw / gl > 1.2):
+                verdict = "would RESUME"
+        if NX_AUTO_SEEN.get(X) != verdict:
+            NX_AUTO_SEEN[X] = verdict
+            if verdict != "keep":
+                print(f"[AUTO SWITCH shadow] {X} {verdict} | live8 {sum(live):+.2f} ({len(live)}) paper n={len(pap)} last8 {sum(pap[-8:]):+.2f}")
+
+
 def nx_loop():
     time.sleep(120)
     last_man = 0.0
@@ -14099,6 +14127,10 @@ def nx_loop():
                     nx_breadth(hour_ts)
                     NX_STATE["done_hour"] = hour_ts
                     nx_btc_guard(hour_ts)
+                    try:
+                        nx_auto_switch_shadow(hour_ts)
+                    except Exception as _e:
+                        print(f"[AUTO SWITCH shadow] error {_e}")
                     for fn in (nx_n1_scan, nx_n7_scan, nx_n6_scan, nx_ntest_scan):
                         try:
                             fn(hour_ts)

@@ -14466,6 +14466,7 @@ def _np_admit(e, sym, side, entry, sl, risk):
 # 2026-12-20 (Faisal: "puraton N1 bondho koro"): old N1 paper (TP 0.4R) takes no new paper trades; the fixed N1v2 runs in
 # the NV paper book. Already-open old-N1 paper trades close on their own stop / TP / time exits. Old N1 left out of the summary.
 NP_STOPPED = {"N1": "2026-12-20, replaced by N1v2 in the NV paper book"}
+print(f"[NPAPER] old paper engines stopped: {NP_STOPPED}")
 _np_orig_market_open = _nx_market_open
 
 

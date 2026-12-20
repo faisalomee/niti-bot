@@ -14463,6 +14463,9 @@ def _np_admit(e, sym, side, entry, sl, risk):
     return {"qty": qty, "lev": lev, "R": R}, None
 
 
+# 2026-12-20 (Faisal: "puraton N1 bondho koro"): old N1 paper (TP 0.4R) takes no new paper trades; the fixed N1v2 runs in
+# the NV paper book. Already-open old-N1 paper trades close on their own stop / TP / time exits. Old N1 left out of the summary.
+NP_STOPPED = {"N1": "2026-12-20, replaced by N1v2 in the NV paper book"}
 _np_orig_market_open = _nx_market_open
 
 
@@ -14470,6 +14473,9 @@ def _nx_market_open(e, sym, side, sl, tp, risk, extra=None, tp_qty_frac=1.0):
     res = _np_orig_market_open(e, sym, side, sl, tp, risk, extra, tp_qty_frac)
     try:
         if res in ("no price", "bad stop") or not e.get("on"):
+            return res
+        if e["name"] in NP_STOPPED:
+            print(f"[NPAPER] {e['name']} {sym} {side} skipped: old {e['name']} paper stopped ({NP_STOPPED[e['name']]})")
             return res
         px = get_current_price(sym)
         if not px or (1 if side == "LONG" else -1) * (px - sl) <= 0:
@@ -14636,6 +14642,8 @@ def np_summary():
     out = [f"N-PAPER ($200, full spec size) since {datetime.fromtimestamp(NP['start_ts'], timezone.utc).strftime('%m-%d %H:%M')} UTC "
            f"({days:.1f} days): equity ${np_equity():.2f}"]
     for name in ("N1", "N2", "N3", "N5", "N6", "N7"):
+        if name in NP_STOPPED and not any(t["eng"] == name for t in NP["open"].values()):
+            continue
         rows = [x for x in C if x["eng"] == name]
         n = len(rows)
         if not n:

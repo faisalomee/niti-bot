@@ -14936,6 +14936,13 @@ def _n_handle_cmd(text):
 #  N7v2  N7 signal unchanged (bottom 2% of 24h range, ATR/2 >= 1.2%, 24h $vol >= $1M, next close above dip-bar high,
 #        stop 8 x ATR/2, alt median 72h >= -10%), new exits: no early trail; once price reaches +4R the stop
 #        trails at peak - 1.5R; max 480h; no new entry when btc30 < -0.10. Cap 10, $3 risk.
+#  N5v2  (added 12-20) N5 signal unchanged (bot's live N5 scan: 4h box 40 bars, manipulation + expansion, breadth 70%,
+#        capitulation pause for shorts, limit at box POC valid 80 x 4h, fills only while N5 switch is on = yesterday's
+#        Fear & Greed > 22). New risk: stop = POC -/+ 1 x 4h ATR (Wilder 14) instead of 1 ATR beyond the manipulation
+#        extreme; skip the setup if that stop is < 2.5% from POC; TP 4R; max 20 days. Cap 10 (open + limits), $2 risk.
+#        Cause found 12-20: old stop ~15% wide (median), wins mostly 10-day time exits ~0.9R.
+#        Backtest F&G>22, cap 10: BingX live 1h Dec25-Dec26 4.1/wk 31% +0.43R (halves +0.23/+0.63), avg win 3.7R;
+#        Binance 15m 2021-2026 +0.23/+0.45/+0.32/+0.25/+0.20/+0.12 R per trade.
 # Costs as N-PAPER: 0.07% round trip + 0.05% slip on stops.
 # ============================================================================
 NV = {"open": {}, "pending": {}, "closed": [], "cool": {}, "n7watch": {}, "n7cool": {}, "legs": {},
@@ -14945,6 +14952,7 @@ NV_CFG = {
     "N1v2": {"risk": 2.0, "cap": 5},
     "N6v3": {"risk": 1.90, "cap_leg": 8, "per24": 2, "pause_h": 12},
     "N7v2": {"risk": 3.0, "cap": 10},
+    "N5v2": {"risk": 2.0, "cap": 10, "atr_k": 1.0, "min_stop": 0.025, "tp_r": 4.0, "hold_h": 480},
 }
 _NV_BTC = {"hour": None, "b30": None, "b24": None}
 _NV_RK = {}
@@ -15283,6 +15291,47 @@ def nx_ntest_scan(hour_ts):
             print(f"[NVPAPER SCAN] {ex}")
 
 
+_nv_prev_n5 = nx_n5_scan
+
+
+def nx_n5_scan(bar4_ts):
+    """N5v2 paper rides on the live N5 scan: every NEW live N5 setup becomes an N5v2 paper limit at the same POC
+    with the new stop / target."""
+    before = set(NX["n5"]["pending"].keys())
+    out = _nv_prev_n5(bar4_ts)
+    try:
+        cfg = NV_CFG["N5v2"]
+        for sym, p in list(NX["n5"]["pending"].items()):
+            if sym in before or _nv_busy(sym):
+                continue
+            n_ = sum(1 for t in NV["open"].values() if t["eng"] == "N5v2") + \
+                 sum(1 for q in NV["pending"].values() if q.get("eng") == "N5v2")
+            if n_ >= cfg["cap"]:
+                print(f"[NVPAPER] N5v2 {sym} skipped: cap {cfg['cap']}")
+                continue
+            bars = _nx_bars(sym, "4h", 220, NX_H4)
+            if not bars or bars[-1][0] != bar4_ts:
+                print(f"[NVPAPER] N5v2 {sym} skipped: 4h bars not ready")
+                continue
+            atr4 = _atr_wilder_first([b[2] for b in bars], [b[3] for b in bars], [b[4] for b in bars])[-1]
+            d = 1 if p["side"] == "LONG" else -1
+            poc = float(p["entry"])
+            sl = poc - d * cfg["atr_k"] * atr4
+            if atr4 <= 0 or cfg["atr_k"] * atr4 / poc < cfg["min_stop"]:
+                print(f"[NVPAPER] N5v2 {sym} skipped: stop {cfg['atr_k'] * atr4 / poc * 100:.2f}% < {cfg['min_stop'] * 100:.1f}%")
+                continue
+            tp = poc + d * cfg["tp_r"] * cfg["atr_k"] * atr4
+            with NV_LOCK:
+                NV["pending"][sym] = {"eng": "N5v2", "side": p["side"], "limit": poc, "sl": sl, "tp": tp,
+                                      "placed": time.time(), "expire": float(p["expire"])}
+            print(f"[NVPAPER] N5v2 setup {sym} {p['side']} limit {poc:.6g} SL {sl:.6g} TP {tp:.6g} "
+                  f"(stop {cfg['atr_k'] * atr4 / poc * 100:.1f}%)")
+        nv_save()
+    except Exception as ex:
+        print(f"[NVPAPER N5v2 HOOK] {ex}")
+    return out
+
+
 # ---------------------------------------------------------------- fills and exits (every minute)
 def nv_tick():
     now = time.time()
@@ -15291,10 +15340,22 @@ def nv_tick():
             if now >= p["expire"]:
                 with NV_LOCK:
                     NV["pending"].pop(sym, None)
-                print(f"[NVPAPER] N1v2 {sym} limit expired unfilled")
+                print(f"[NVPAPER] {p.get('eng', 'N1v2')} {sym} limit expired unfilled")
+                continue
+            if p.get("eng") == "N5v2" and not n5_switch_on(NXB.get("value")):
+                p["chk"] = now                      # like live N5: the limit only rests while Fear & Greed > 22
                 continue
             lo, hi, last = _np_range(sym, p.get("chk", p["placed"]), p["placed"])
             p["chk"] = now
+            if p.get("eng") == "N5v2":
+                Lg = p["side"] == "LONG"
+                if lo is None or (Lg and lo > p["limit"]) or ((not Lg) and hi < p["limit"]):
+                    continue
+                with NV_LOCK:
+                    NV["pending"].pop(sym, None)
+                _nv_open("N5v2", p["side"][0], sym, p["side"], p["limit"], p["sl"], p["tp"],
+                         NV_CFG["N5v2"]["hold_h"], live="NV limit fill at POC")
+                continue
             if hi is None or hi < p["limit"]:
                 continue
             fill = max(p["limit"], last) if last is not None and lo is not None and lo > p["limit"] else p["limit"]
@@ -15342,12 +15403,12 @@ def nv_tick():
 def nv_summary():
     C = NV["closed"]
     days = max(1e-9, (time.time() - NV["start_ts"]) / 86400.0)
-    out = [f"N-PAPER v2 (fixed N1v2 / N6v3 / N7v2, paper only) since "
+    out = [f"N-PAPER v2 (fixed N1v2 / N6v3 / N7v2 / N5v2, paper only) since "
            f"{datetime.fromtimestamp(NV['start_ts'], timezone.utc).strftime('%m-%d %H:%M')} UTC ({days:.1f} days):"]
-    for name in ("N1v2", "N6v3", "N7v2"):
+    for name in ("N1v2", "N6v3", "N7v2", "N5v2"):
         rows = [x for x in C if x["eng"] == name]
         op = sum(1 for t in NV["open"].values() if t["eng"] == name)
-        pend = sum(1 for p in NV["pending"].values() if p["eng"] == name)
+        pend = sum(1 for p in NV["pending"].values() if p.get("eng", "N1v2") == name)
         if not rows:
             out.append(f"  {name}: 0 closed | open {op}" + (f" | limits waiting {pend}" if pend else ""))
             continue

@@ -14914,6 +14914,473 @@ def _n_handle_cmd(text):
     return _np_prev_cmd(text)
 
 
+
+# ============================================================================
+# 2026-12-20  NV = PAPER-ONLY fixed versions N1v2, N6v3, N7v2 (Faisal 12-20: "tui nije control niye paper a bosha").
+# Own virtual book (state key nv_books), own log tag [NVPAPER], closes go to the Niti Paper channel.
+# No live orders, no keys, live engines and the old N-PAPER book are untouched.
+# Specs = exactly the backtested configs (NSER notes 12-20):
+#  N1v2  btc30 = BTC 1h close / close 720 bars ago - 1.
+#        SHORT (btc30 < 0.10): 24h quote vol >= $1M, last settled funding <= -0.03%, 24h return +5..+60%,
+#        ATR14/close >= 1%, close below 99% of its 6/12/24h range, red signal bar, 4h return < 0.
+#        Resting SELL LIMIT at signal-bar high +1% for 24 bars; stop entry +3%, TP entry -9.9% (3.3R), max 480h.
+#        LONG (btc30 >= 0.10): funding <= -0.03%, 24h return +10..+60%, close > highest high of previous 24 bars;
+#        market entry; stop = lowest low of last 6 bars (0.5%..25%); TP 3R; max 168h.
+#        One trade per coin, 8 bars cooldown after exit, cap 5, $2 risk.
+#  N6v3  SHORT (btc30 < 0.10 and BTC 24h <= +2%): bot's N6 signal (breadth > 70%, capitulation pause off,
+#        EMA40 touch + red close, >= 0.372 ATR below EMA40, RK 2h Sell, stop high + 3 ATR) and coin close/EMA960 - 1 > -0.20,
+#        ATR14/close < 3%. LONG (btc30 >= 0.10): N6 universe, RK 2h Buy, prev close > EMA40, low touches EMA40,
+#        green close above EMA40 with >= 0.37 ATR distance, close/EMA960 - 1 < 0.20, ATR < 3%, stop = low - 3 ATR (<= 25%).
+#        Both legs: TP 5R, once +2.5R in favour stop moves to lock +2R, max 720h, max 8 open per leg,
+#        max 2 new per leg per 24h, no new entry on a leg for 12h after a loss on that leg, 8 bars per-coin cooldown, $1.90 risk.
+#  N7v2  N7 signal unchanged (bottom 2% of 24h range, ATR/2 >= 1.2%, 24h $vol >= $1M, next close above dip-bar high,
+#        stop 8 x ATR/2, alt median 72h >= -10%), new exits: no early trail; once price reaches +4R the stop
+#        trails at peak - 1.5R; max 480h; no new entry when btc30 < -0.10. Cap 10, $3 risk.
+# Costs as N-PAPER: 0.07% round trip + 0.05% slip on stops.
+# ============================================================================
+NV = {"open": {}, "pending": {}, "closed": [], "cool": {}, "n7watch": {}, "n7cool": {}, "legs": {},
+      "start_ts": time.time()}
+NV_LOCK = _threading.RLock()
+NV_CFG = {
+    "N1v2": {"risk": 2.0, "cap": 5},
+    "N6v3": {"risk": 1.90, "cap_leg": 8, "per24": 2, "pause_h": 12},
+    "N7v2": {"risk": 3.0, "cap": 10},
+}
+_NV_BTC = {"hour": None, "b30": None, "b24": None}
+_NV_RK = {}
+
+
+def nv_save():
+    try:
+        with NV_LOCK:
+            st = {k: NV[k] for k in ("open", "pending", "cool", "n7watch", "n7cool", "legs", "start_ts")}
+            st["closed"] = NV["closed"][-2000:]
+            state_put("nv_books", st)
+    except Exception as ex:
+        print(f"[NVPAPER SAVE] {ex}")
+
+
+def nv_load():
+    try:
+        b = state_get("nv_books", {}) or {}
+        with NV_LOCK:
+            for k in ("open", "pending", "cool", "n7watch", "n7cool", "legs"):
+                NV[k] = dict(b.get(k) or {})
+            NV["closed"] = list(b.get("closed") or [])
+            NV["start_ts"] = b.get("start_ts") or time.time()
+        print(f"[NVPAPER] loaded: open {len(NV['open'])}, pending {len(NV['pending'])}, closed {len(NV['closed'])}")
+    except Exception as ex:
+        print(f"[NVPAPER LOAD] {ex}")
+
+
+def _nv_btc(hour_ts):
+    """btc30 / btc24 on closed BTC 1h bars up to hour_ts (cached per hour)."""
+    if _NV_BTC["hour"] == hour_ts:
+        return _NV_BTC["b30"], _NV_BTC["b24"]
+    b30 = b24 = None
+    try:
+        bars = _nx_bars("BTC-USDT", "1h", 800, NX_H1)
+        bars = [x for x in bars if x[0] <= hour_ts]
+        if len(bars) >= 721 and bars[-1][0] == hour_ts:
+            c = [x[4] for x in bars]
+            b30 = c[-1] / c[-721] - 1
+            b24 = c[-1] / c[-25] - 1
+    except Exception as ex:
+        print(f"[NVPAPER BTC] {ex}")
+    _NV_BTC.update(hour=hour_ts, b30=b30, b24=b24)
+    return b30, b24
+
+
+def _nv_rk(sym, hour_ts):
+    """RK 2h state via the cached wrapper below (the old N6 scan and N6v3 share one API call per coin per hour)."""
+    hit = (sym, hour_ts) in _NV_RK
+    st = _nx_rk_state(sym)
+    if not hit:
+        time.sleep(N_REQ_PAUSE)
+    return st
+
+
+_nv_orig_rk = _nx_rk_state
+
+
+def _nx_rk_state(sym):
+    hour_ts = int(time.time() * 1000) // NX_H1 * NX_H1 - NX_H1
+    k = (sym, hour_ts)
+    if k in _NV_RK:
+        return _NV_RK[k]
+    st = _nv_orig_rk(sym)
+    _NV_RK[k] = st
+    for kk in [x for x in _NV_RK if x[1] < hour_ts - 2 * NX_H1]:
+        _NV_RK.pop(kk, None)
+    return st
+
+
+def _nv_busy(sym):
+    return sym in NV["open"] or sym in NV["pending"] or NV["cool"].get(sym, 0) > time.time()
+
+
+def _nv_open(eng, leg, sym, side, entry, sl, tp, hold_h, extra=None, live="NV paper only"):
+    R = abs(entry - sl)
+    if R <= 0 or not entry:
+        return False
+    risk = NV_CFG[eng]["risk"]
+    t = {"eng": eng, "leg": leg, "sym": sym, "side": side, "entry": entry, "sl": sl, "sl0": sl, "tp": tp,
+         "qty": risk / R, "R": R, "risk": risk, "open_ts": time.time(), "exit_due": time.time() + hold_h * 3600,
+         "peak": entry, "trough": entry, "locked": False, "live": live}
+    t.update(extra or {})
+    with NV_LOCK:
+        NV["open"][sym] = t
+        if eng == "N6v3":
+            NV["legs"].setdefault(leg, {"entries": [], "loss_ts": 0})["entries"].append(time.time())
+    print(f"[NVPAPER] OPEN {eng} {sym} {side} @ {entry:.6g} SL {sl:.6g} TP {tp if tp is None else f'{tp:.6g}'} "
+          f"risk ${risk:.2f} hold {hold_h}h")
+    nv_save()
+    return True
+
+
+def _nv_close(sym, t, px, why_):
+    d = 1 if t["side"] == "LONG" else -1
+    slip = NP_SLIP if why_ in ("stop", "lock", "trail") else 0.0
+    pnl = d * (px - t["entry"]) * t["qty"] - (NP_COST + slip) * t["entry"] * t["qty"]
+    rec = {"eng": t["eng"], "leg": t.get("leg"), "sym": sym, "side": t["side"], "entry": t["entry"], "exit": px,
+           "why": why_, "pnl": round(pnl, 2), "r": round(pnl / t["risk"], 2), "open_ts": t["open_ts"], "close_ts": time.time()}
+    with NV_LOCK:
+        NV["closed"].append(rec)
+        NV["open"].pop(sym, None)
+        if t["eng"] != "N7v2":                       # N1v2 / N6v3: 8 bars cooldown after exit (N7 uses its 24h dip cooldown)
+            NV["cool"][sym] = time.time() + 8 * 3600
+        if t["eng"] == "N6v3" and pnl < 0:
+            NV["legs"].setdefault(t.get("leg"), {"entries": [], "loss_ts": 0})["loss_ts"] = time.time()
+    msg = (f"📝 N-PAPER v2 {'✅' if pnl > 0 else '❌'} {t['eng']} {sym} {t['side']} · {why_} · {rec['r']:+.2f}R · "
+           f"{'+' if pnl >= 0 else '-'}${abs(pnl):.2f}")
+    print(f"[NVPAPER] CLOSE {t['eng']} {sym} {t['side']} {why_} {rec['r']:+.2f}R pnl {pnl:+.2f}")
+    try:
+        send_paper(msg)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- scans (run right after the N-set scans each hour)
+def nv_n1_scan(hour_ts, b30):
+    if b30 is None:
+        print("[NVPAPER] N1v2: BTC 30d return unknown, no scan")
+        return
+    cap = NV_CFG["N1v2"]["cap"]
+    n_open = sum(1 for t in NV["open"].values() if t["eng"] == "N1v2") + sum(1 for p in NV["pending"].values() if p["eng"] == "N1v2")
+    short_mode = b30 < 0.10
+    k = {"coins": 0, "base": 0, "funding": 0, "signal": 0, "placed": 0}
+    for sym, d in list(NXC.items()):
+        try:
+            if not d["t"] or d["t"][-1] != hour_ts or len(d["c"]) < 60:
+                continue
+            k["coins"] += 1
+            if _nv_busy(sym):
+                continue
+            C, H, L, O = d["c"], d["h"], d["l"], d["o"]
+            i = len(C) - 1
+            if sum(d["qv"][-24:]) < 1e6:
+                continue
+            r24 = C[i] / C[i - 24] - 1
+            if short_mode:
+                if not (0.05 <= r24 <= 0.60):
+                    continue
+                if _atr_wilder_first(H, L, C)[i] / C[i] < 0.01:
+                    continue
+                ok = True
+                for W in (6, 12, 24):
+                    hh, ll = max(H[i - W + 1:i + 1]), min(L[i - W + 1:i + 1])
+                    if not hh > ll or C[i] >= ll + 0.99 * (hh - ll):
+                        ok = False
+                        break
+                if not ok or not C[i] < O[i] or not C[i] / C[i - 4] - 1 < 0:
+                    continue
+            else:
+                if not (0.10 <= r24 <= 0.60) or not C[i] > max(H[i - 24:i]):
+                    continue
+            k["base"] += 1
+            fr = _nx_last_funding(sym)
+            time.sleep(N_REQ_PAUSE)
+            if fr is None or fr > -0.0003:
+                continue
+            k["funding"] += 1
+            k["signal"] += 1
+            if n_open >= cap:
+                print(f"[NVPAPER] N1v2 {sym} signal skipped: cap {cap} full")
+                continue
+            if short_mode:
+                lim = H[i] * 1.01
+                with NV_LOCK:
+                    NV["pending"][sym] = {"eng": "N1v2", "leg": "S", "sym": sym, "side": "SHORT", "limit": lim,
+                                          "placed": time.time(), "expire": time.time() + 24 * 3600}
+                print(f"[NVPAPER] N1v2 {sym} SHORT limit {lim:.6g} (signal high +1%) valid 24h")
+                n_open += 1
+                k["placed"] += 1
+            else:
+                px = get_current_price(sym) or C[i]
+                sl = min(L[i - 5:i + 1])
+                dist = (px - sl) / px
+                if not (0.005 <= dist <= 0.25):
+                    continue
+                if _nv_open("N1v2", "L", sym, "LONG", px, sl, px + 3.0 * (px - sl), 168):
+                    n_open += 1
+                    k["placed"] += 1
+        except Exception as ex:
+            print(f"[NVPAPER N1v2 {sym}] {ex}")
+    print(f"[NVPAPER] N1v2 {datetime.fromtimestamp(hour_ts / 1000, timezone.utc):%m-%d %H:%M} bar: mode "
+          f"{'SHORT' if short_mode else 'LONG'} (BTC 30d {b30 * 100:+.1f}%) {k}")
+
+
+def nv_n6_scan(hour_ts, b30, b24):
+    if b30 is None:
+        print("[NVPAPER] N6v3: BTC 30d return unknown, no scan")
+        return
+    cfg = NV_CFG["N6v3"]
+    now = time.time()
+    leg = "S" if b30 < 0.10 else "L"
+    st = NV["legs"].setdefault(leg, {"entries": [], "loss_ts": 0})
+    st["entries"] = [x for x in st["entries"] if x > now - 86400]
+    note = ""
+    if leg == "S":
+        br = NXB["hist"].get(hour_ts)
+        cap_on, _cn = nx_capitulation(hour_ts)
+        if b24 is None or b24 > 0.02:
+            note = f"no shorts: BTC 24h {('n/a' if b24 is None else f'{b24 * 100:+.1f}%')} > +2%"
+        elif br is None or br <= 0.70:
+            note = f"no shorts: breadth {'n/a' if br is None else f'{br * 100:.0f}%'} <= 70%"
+        elif cap_on:
+            note = "no shorts: capitulation pause"
+    if not note and now < st["loss_ts"] + cfg["pause_h"] * 3600:
+        note = f"leg {leg} paused 12h after a loss"
+    if note:
+        print(f"[NVPAPER] N6v3 {datetime.fromtimestamp(hour_ts / 1000, timezone.utc):%m-%d %H:%M} bar: {note}")
+        return
+    n = 0
+    for sym in nx_n6_universe(hour_ts):
+        try:
+            open_leg = sum(1 for t in NV["open"].values() if t["eng"] == "N6v3" and t.get("leg") == leg)
+            if open_leg >= cfg["cap_leg"] or len(st["entries"]) >= cfg["per24"]:
+                break
+            d = NXC.get(sym)
+            if not d or d["t"][-1] != hour_ts or len(d["c"]) < 300 or _nv_busy(sym):
+                continue
+            O, H, L, C = d["o"], d["h"], d["l"], d["c"]
+            i = len(C) - 1
+            e40 = _nx_ema(C, 40)
+            atr = _nx_rma(_nx_tr(H, L, C), 14)[i]
+            if atr <= 0 or atr / C[i] >= 0.03:
+                continue
+            ext = C[i] / _nx_ema(C, 960)[i] - 1
+            if leg == "S":
+                if not (C[i - 1] < e40[i - 1] and H[i] >= e40[i] and C[i] < e40[i] and C[i] < O[i]):
+                    continue
+                if (e40[i] - C[i]) / atr < 0.372 or ext <= -0.20:
+                    continue
+                if _nv_rk(sym, hour_ts) != -1:
+                    continue
+                sl = H[i] + 3.0 * atr
+                px = get_current_price(sym) or C[i]
+                if sl - px <= 0:
+                    continue
+                tp = px - 5.0 * (sl - px)
+                side = "SHORT"
+            else:
+                if not (C[i - 1] > e40[i - 1] and L[i] <= e40[i] and C[i] > e40[i] and C[i] > O[i]):
+                    continue
+                if (C[i] - e40[i]) / atr < 0.37 or ext >= 0.20:
+                    continue
+                if _nv_rk(sym, hour_ts) != 1:
+                    continue
+                sl = L[i] - 3.0 * atr
+                px = get_current_price(sym) or C[i]
+                if px - sl <= 0 or (px - sl) / px > 0.25:
+                    continue
+                tp = px + 5.0 * (px - sl)
+                side = "LONG"
+            if _nv_open("N6v3", leg, sym, side, px, sl, tp, 720):
+                n += 1
+        except Exception as ex:
+            print(f"[NVPAPER N6v3 {sym}] {ex}")
+    print(f"[NVPAPER] N6v3 {datetime.fromtimestamp(hour_ts / 1000, timezone.utc):%m-%d %H:%M} bar: leg {leg} "
+          f"(BTC 30d {b30 * 100:+.1f}%, 24h {('n/a' if b24 is None else f'{b24 * 100:+.1f}%')}), opened {n}")
+
+
+def nv_n7_scan(hour_ts, b30):
+    cap = NV_CFG["N7v2"]["cap"]
+    med72 = nx_alt_med72(hour_ts)
+    n = 0
+    for sym, w in list(NV["n7watch"].items()):
+        NV["n7watch"].pop(sym, None)
+        d = NXC.get(sym)
+        try:
+            if not d or d["t"][-1] != hour_ts or d["t"][-2] != w["bar"]:
+                continue
+            C, H, L = d["c"], d["h"], d["l"]
+            j = len(C) - 1
+            if not C[j] > w["hi"]:
+                continue
+            atr = 0.5 * _atr_wilder_first(H, L, C)[j]
+            sl = C[j] - 8.0 * atr
+            if sl <= 0 or not (0.005 <= (C[j] - sl) / C[j] <= 0.5):
+                continue
+            if med72 is not None and med72 < N7_MED72_MIN:
+                continue
+            if b30 is None or b30 < -0.10:
+                print(f"[NVPAPER] N7v2 {sym} signal skipped: BTC 30d {('n/a' if b30 is None else f'{b30 * 100:+.1f}%')} < -10%")
+                continue
+            if _nv_busy(sym) or sum(1 for t in NV["open"].values() if t["eng"] == "N7v2") >= cap:
+                continue
+            px = get_current_price(sym) or C[j]
+            if px - sl <= 0:
+                continue
+            if _nv_open("N7v2", "L", sym, "LONG", px, sl, None, 480):
+                n += 1
+        except Exception as ex:
+            print(f"[NVPAPER N7v2 {sym}] {ex}")
+    for sym, d in list(NXC.items()):
+        try:
+            if not d["t"] or d["t"][-1] != hour_ts or len(d["c"]) < 60:
+                continue
+            if NV["n7cool"].get(sym, 0) > hour_ts:
+                continue
+            C, H, L = d["c"], d["h"], d["l"]
+            i = len(C) - 1
+            if sum(d["qv"][-24:]) < 1e6:
+                continue
+            hh, ll = max(H[i - 23:i + 1]), min(L[i - 23:i + 1])
+            if not hh > ll or (C[i] - ll) / (hh - ll) > 0.02:
+                continue
+            if 0.5 * _atr_wilder_first(H, L, C)[i] / C[i] < 0.012:
+                continue
+            NV["n7cool"][sym] = hour_ts + 24 * NX_H1
+            NV["n7watch"][sym] = {"bar": hour_ts, "hi": H[i]}
+        except Exception as ex:
+            print(f"[NVPAPER N7v2 SCAN {sym}] {ex}")
+    NV["n7cool"] = {s: v_ for s, v_ in NV["n7cool"].items() if v_ > hour_ts}
+    print(f"[NVPAPER] N7v2 {datetime.fromtimestamp(hour_ts / 1000, timezone.utc):%m-%d %H:%M} bar: opened {n}, "
+          f"dips waiting {len(NV['n7watch'])}")
+
+
+def nv_scan(hour_ts):
+    b30, b24 = _nv_btc(hour_ts)
+    for fn, args in ((nv_n1_scan, (hour_ts, b30)), (nv_n6_scan, (hour_ts, b30, b24)), (nv_n7_scan, (hour_ts, b30))):
+        try:
+            fn(*args)
+        except Exception as ex:
+            print(f"[NVPAPER SCAN {fn.__name__}] {ex}")
+    nv_save()
+
+
+_nv_prev_ntest = nx_ntest_scan
+
+
+def nx_ntest_scan(hour_ts):
+    try:
+        _nv_prev_ntest(hour_ts)
+    finally:
+        try:
+            nv_scan(hour_ts)
+        except Exception as ex:
+            print(f"[NVPAPER SCAN] {ex}")
+
+
+# ---------------------------------------------------------------- fills and exits (every minute)
+def nv_tick():
+    now = time.time()
+    for sym, p in list(NV["pending"].items()):
+        try:
+            if now >= p["expire"]:
+                with NV_LOCK:
+                    NV["pending"].pop(sym, None)
+                print(f"[NVPAPER] N1v2 {sym} limit expired unfilled")
+                continue
+            lo, hi, last = _np_range(sym, p.get("chk", p["placed"]), p["placed"])
+            p["chk"] = now
+            if hi is None or hi < p["limit"]:
+                continue
+            fill = max(p["limit"], last) if last is not None and lo is not None and lo > p["limit"] else p["limit"]
+            with NV_LOCK:
+                NV["pending"].pop(sym, None)
+            _nv_open("N1v2", "S", sym, "SHORT", fill, fill * 1.03, fill * (1 - 0.099), 480, live="NV limit fill")
+        except Exception as ex:
+            print(f"[NVPAPER PEND {sym}] {ex}")
+    for sym, t in list(NV["open"].items()):
+        try:
+            lo, hi, last = _np_range(sym, t.get("chk", t["open_ts"]), t["open_ts"])
+            t["chk"] = now
+            if lo is None or last is None:
+                continue
+            Lg = t["side"] == "LONG"
+            if (Lg and lo <= t["sl"]) or ((not Lg) and hi >= t["sl"]):
+                why_ = "lock" if t.get("locked") else ("trail" if t.get("trailing") else "stop")
+                _nv_close(sym, t, t["sl"], why_)
+                continue
+            if t.get("tp") is not None and ((Lg and hi >= t["tp"]) or ((not Lg) and lo <= t["tp"])):
+                _nv_close(sym, t, t["tp"], "tp")
+                continue
+            R = t["R"]
+            if t["eng"] == "N6v3" and not t.get("locked"):
+                if Lg and hi >= t["entry"] + 2.5 * R:
+                    t["sl"] = max(t["sl"], t["entry"] + 2.0 * R); t["locked"] = True
+                elif (not Lg) and lo <= t["entry"] - 2.5 * R:
+                    t["sl"] = min(t["sl"], t["entry"] - 2.0 * R); t["locked"] = True
+            if t["eng"] == "N7v2":
+                t["peak"] = max(t.get("peak", t["entry"]), hi)
+                if t["peak"] >= t["entry"] + 4.0 * R:
+                    t["trailing"] = True
+                    t["sl"] = max(t["sl"], t["peak"] - 1.5 * R)
+                    if last <= t["sl"]:
+                        _nv_close(sym, t, last, "trail")
+                        continue
+            if now >= t["exit_due"]:
+                _nv_close(sym, t, last, "time")
+                continue
+        except Exception as ex:
+            print(f"[NVPAPER OPEN {sym}] {ex}")
+    nv_save()
+
+
+def nv_summary():
+    C = NV["closed"]
+    days = max(1e-9, (time.time() - NV["start_ts"]) / 86400.0)
+    out = [f"N-PAPER v2 (fixed N1v2 / N6v3 / N7v2, paper only) since "
+           f"{datetime.fromtimestamp(NV['start_ts'], timezone.utc).strftime('%m-%d %H:%M')} UTC ({days:.1f} days):"]
+    for name in ("N1v2", "N6v3", "N7v2"):
+        rows = [x for x in C if x["eng"] == name]
+        op = sum(1 for t in NV["open"].values() if t["eng"] == name)
+        pend = sum(1 for p in NV["pending"].values() if p["eng"] == name)
+        if not rows:
+            out.append(f"  {name}: 0 closed | open {op}" + (f" | limits waiting {pend}" if pend else ""))
+            continue
+        w = sum(1 for x in rows if x["pnl"] > 0)
+        p = sum(x["pnl"] for x in rows)
+        rr = sum(x["r"] for x in rows) / len(rows)
+        out.append(f"  {name}: {len(rows)} closed | win {100.0 * w / len(rows):.0f}% | {rr:+.2f}R/trade | "
+                   f"{'+' if p >= 0 else '-'}${abs(p):.2f} | {len(rows) / days * 7:.1f} trades/wk | open {op}"
+                   + (f" | limits waiting {pend}" if pend else ""))
+    return "\n".join(out)
+
+
+_nv_last_report = {"day": None}
+
+
+def nv_loop():
+    time.sleep(75)
+    nv_load()
+    print("[NVPAPER] started: N1v2 / N6v3 / N7v2 paper only")
+    while True:
+        try:
+            if not api_backoff_active():
+                nv_tick()
+            d_ = datetime.now(timezone.utc).strftime("%Y%m%d")
+            if datetime.now(timezone.utc).hour == 19 and _nv_last_report["day"] != d_:
+                _nv_last_report["day"] = d_
+                send_tg(nv_summary())
+                print("[NVPAPER] daily summary\n" + nv_summary())
+        except Exception as ex:
+            print(f"[NVPAPER LOOP] {ex}")
+        time.sleep(60)
+
+
 if __name__ == "__main__":
     try:
         _signal.signal(_signal.SIGTERM, _on_sigterm)
@@ -15013,5 +15480,6 @@ if __name__ == "__main__":
     Thread(target=nx_loop,                  daemon=True).start()   # 2026-12-06 N1 (new), N5, N6, N7 + breadth
     Thread(target=paper_loop,               daemon=True).start()   # T-series paper fills / exits
     Thread(target=np_loop,                  daemon=True).start()   # 2026-12-09 N-set $200 paper account
+    Thread(target=nv_loop,                  daemon=True).start()   # 2026-12-20 N1v2 / N6v3 / N7v2 paper only
     Thread(target=fu_loop,                  daemon=True).start()   # Follow Up break alerts
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))

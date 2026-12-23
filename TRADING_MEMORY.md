@@ -7,6 +7,21 @@ N3 thin spike short, N4 funding short, N5 4h AMD, N6 EMA40 short, N7 deep-dip lo
 
 ## Latest Experiment
 
+EXP002 (2026-12-23) - N2 rebuilt as a separate SHORT engine (Faisal 12-23: long and short can be separate engines,
+short judged on bear hours only, regime switch). Code: chart-connector vm `vm/n2_ideas.py` (lane nser),
+full check `vm/n2_omee_short.py` (results `n2_omee_y125c10_a/b/c`), hand check `vm/n2_handcheck.py`.
+- Switch: BTC under a FALLING 200-day average. Signal: failed retest of a fresh 168h low (13 bars), alt breadth
+  (close > 1h EMA720) <= 30%, BTC 30d < -5%, 7-day pause after a -20% BTC week, funding >= -0.01% unless BTC 30d < -8%,
+  in deep falls (BTC 30d < -10%) BTC >= 12.5% under its 200d avg and 180d < +15%. Coins >= $1M/day, cap 10.
+- Exit: stop 1.5 ATR14(1h); trail from +4.5R at max(+3R, best - 1R); after 5 days stop to entry and +3R take; no time limit.
+- Results ($2 risk, cost 0.2% + 0.05% stop slip, short-only book): BingX live Dec25-Dec26 440 tr 10.6/wk 25% +0.40R
+  $8.5/wk; Binance 2022 10.9/wk 22% +0.12R; 2025-26 12.6/wk 24% +0.27R; pooled 1428 tr +0.263R; wins >= 2R 97.5%,
+  avg win +4.7R; BingX 247 coins (ex-top3 +109R); avg 3.6 open, peak margin $122; side flip -0.25R; random shorts -0.07R;
+  cost x2 +0.23R, x4 +0.17R (BingX +0.37 / +0.31). Weak: 2022 ex-top3 only +7R; max losing run 46 (incl. scratches).
+- Worked: 180-day path (live-like, no time limit) cleared the small market closes; own-side book (no shared cap).
+- Failed: same signal at 10% under the 200d avg with cap 20 / $0.3M coins: +0.244R pooled.
+- Next: paper (NV book, engine N2s, since 12-23); keep the N2 lane searching for a stronger 2022 side.
+
 EXP001 (2026-12-07) - capitulation / rebound study (Faisal: after a news dump the EMA-based shorts keep selling into the bottom).
 Code: chart-connector vm branch `vm/rb_state.py` (hourly market state, Binance 2020-2026), `vm/rb_gen.py`
 (N1, N3-N7 trade lists with the validated generators, Binance 2021-2026 yearly + BingX Dec25-Dec26).

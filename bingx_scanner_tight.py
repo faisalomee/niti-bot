@@ -14970,7 +14970,7 @@ _NV_RK = {}
 def nv_save():
     try:
         with NV_LOCK:
-            st = {k: NV[k] for k in ("open", "pending", "cool", "n7watch", "n7cool", "legs", "start_ts")}
+            st = {k: NV.get(k, {}) for k in ("open", "pending", "cool", "n7watch", "n7cool", "legs", "start_ts", "n2s", "n2s_last")}
             st["closed"] = NV["closed"][-2000:]
             state_put("nv_books", st)
     except Exception as ex:
@@ -14981,7 +14981,7 @@ def nv_load():
     try:
         b = state_get("nv_books", {}) or {}
         with NV_LOCK:
-            for k in ("open", "pending", "cool", "n7watch", "n7cool", "legs"):
+            for k in ("open", "pending", "cool", "n7watch", "n7cool", "legs", "n2s", "n2s_last"):
                 NV[k] = dict(b.get(k) or {})
             NV["closed"] = list(b.get("closed") or [])
             NV["start_ts"] = b.get("start_ts") or time.time()
@@ -15277,9 +15277,180 @@ def nv_n7_scan(hour_ts, b30):
           f"dips waiting {len(NV['n7watch'])}")
 
 
+
+# ============================================================================ N2s paper (NSER 2026-12-23)
+# N2 SHORT engine, separate engine, PAPER ONLY (own dict NV["n2s"], closes go to NV["closed"] as eng "N2s").
+# Backtested config (EXP002, short-only book): BingX live 1h Dec25-Dec26 440 tr 10.6/wk 25% +0.40R ($8.5/wk at $2 risk),
+# Binance 2022 +0.12R, 2025-26 +0.27R, pooled 1428 trades +0.26R, wins >= 2R 97.5%, avg 3.6 open, peak margin $122,
+# side flip -0.25R, random shorts -0.07R, cost x2 +0.23R.
+# Engine on only while BTC is under a FALLING 200-day average (30-day slope of the average < 0).
+# Signal on a closed 1h bar, coin = BingX USDT perp with 7-day avg daily $ volume >= $1M and ATR14/close >= 0.8%:
+#   * within the last 13 bars a close broke below the lowest low of the 168 bars before it (that low = level);
+#     this bar's high >= level x 0.995, close < level, close < previous close (failed retest)
+#   * alt breadth (share of those coins with close > own 1h EMA720, >= 20 coins) <= 30%, BTC 30d < -5%
+#   * no short for 7 days after BTC fell >= 20% in 7 days (capitulation pause)
+#   * coin's last funding >= -0.01% unless BTC 30d < -8%
+#   * when BTC 30d < -10%: BTC must be >= 12.5% under its 200-day average and BTC 180d < +15%
+#   * one signal per coin per 24h, cap 10 open
+# Entry at the signal close (live price), stop entry + 1.5 x ATR14(1h). Exit: once the best price reaches +4.5R the stop
+# trails at max(+3R, best - 1R); after 5 days the stop moves to entry and +3R is taken if the trail is not on; no time
+# limit (backtest path 180 days). Cost 0.2% + 0.05% stop slip, $2 risk.
+NV.setdefault("n2s", {}); NV.setdefault("n2s_last", {})
+NV_CFG["N2s"] = {"risk": 2.0, "cap": 10, "k": 1.5, "trail_on": 4.5, "floor": 3.0, "hold_d": 5, "take": 3.0,
+                 "cost": 0.002, "slip": 0.0005}
+_N2S_BTC = {"day": None, "v": None}
+
+
+def _n2s_btc():
+    """BTC daily: (close/200d SMA - 1, 30-day slope of the SMA, 180d return, 7d returns of the last 8 days)."""
+    day = int(time.time() // 86400)
+    if _N2S_BTC["day"] == day and _N2S_BTC["v"] is not None:
+        return _N2S_BTC["v"]
+    v = None
+    try:
+        cs = _closed_only(get_candles("BTC-USDT", limit=400, interval="1d") or [], 86400000)
+        c = [cl(x) for x in sorted(cs, key=_bar_ms)]
+        if len(c) >= 232:
+            sma = [sum(c[k - 200:k]) / 200.0 for k in range(len(c) - 31, len(c) + 1)]
+            v = {"d200": c[-1] / sma[-1] - 1.0, "slope": sma[-1] / sma[0] - 1.0, "r180": c[-1] / c[-181] - 1.0,
+                 "under": c[-1] < sma[-1]}
+    except Exception as ex:
+        print(f"[NVPAPER N2s BTC] {ex}")
+    _N2S_BTC.update(day=day, v=v)
+    return v
+
+
+def _n2s_ok_coin(d, i):
+    q = sum(d["qv"][max(0, i - 167):i + 1]) / 7.0
+    if q < 1e6 or len(d["c"]) < 760:
+        return None
+    atr = _nx_rma(_nx_tr(d["h"], d["l"], d["c"]), 14)[i]
+    if atr <= 0 or atr / d["c"][i] < 0.008:
+        return None
+    return atr
+
+
+def nv_n2s_scan(hour_ts, b30):
+    cfg = NV_CFG["N2s"]
+    hh = datetime.fromtimestamp(hour_ts / 1000, timezone.utc).strftime("%m-%d %H:%M")
+    bt = _n2s_btc()
+    if b30 is None or bt is None:
+        print(f"[NVPAPER] N2s {hh} bar: BTC data missing, no scan"); return
+    if not (bt["under"] and bt["slope"] < 0):
+        print(f"[NVPAPER] N2s {hh} bar: engine off (BTC {bt['d200'] * 100:+.1f}% vs 200d avg, avg slope 30d {bt['slope'] * 100:+.2f}%)"); return
+    if b30 >= -0.05:
+        print(f"[NVPAPER] N2s {hh} bar: no shorts, BTC 30d {b30 * 100:+.1f}% >= -5%"); return
+    if b30 < -0.10 and not (bt["d200"] <= -0.125 and bt["r180"] < 0.15):
+        print(f"[NVPAPER] N2s {hh} bar: deep fall but BTC only {bt['d200'] * 100:+.1f}% under its 200d avg, no shorts"); return
+    try:
+        bb = _nx_bars("BTC-USDT", "1h", 400, NX_H1)
+        bc = [x[4] for x in bb if x[0] <= hour_ts]
+        if len(bc) >= 337 and min(bc[k] / bc[k - 168] - 1.0 for k in range(len(bc) - 168, len(bc))) <= -0.20:
+            print(f"[NVPAPER] N2s {hh} bar: capitulation pause (BTC fell >= 20% in 7 days within the last 7 days)"); return
+    except Exception as ex:
+        print(f"[NVPAPER N2s BTC1h] {ex}"); return
+    # breadth: share of eligible coins with close > own EMA720
+    up = cnt = 0; elig = {}
+    for sym, d in NXC.items():
+        try:
+            if not d["t"] or d["t"][-1] != hour_ts:
+                continue
+            i = len(d["c"]) - 1
+            atr = _n2s_ok_coin(d, i)
+            if atr is None:
+                continue
+            e720 = _nx_ema(d["c"], 720)[i]
+            cnt += 1; up += d["c"][i] > e720; elig[sym] = atr
+        except Exception:
+            pass
+    br = up / cnt if cnt >= 20 else None
+    if br is None or br > 0.30:
+        print(f"[NVPAPER] N2s {hh} bar: no shorts, alt breadth {'n/a' if br is None else f'{br * 100:.0f}%'} > 30% ({cnt} coins)"); return
+    n = 0; sig = 0
+    for sym, atr in elig.items():
+        try:
+            if len(NV["n2s"]) >= cfg["cap"]:
+                break
+            if sym in NV["n2s"] or NV["n2s_last"].get(sym, 0) > time.time() - 86400:
+                continue
+            d = NXC[sym]; H, L, C = d["h"], d["l"], d["c"]; i = len(C) - 1
+            lvl = None
+            for b in range(i - 1, i - 14, -1):          # latest break bar in [i-13, i-1]
+                lo = min(L[b - 168:b])
+                if C[b] < lo:
+                    lvl = lo; break
+            if lvl is None or not (H[i] >= lvl * 0.995 and C[i] < lvl and C[i] < C[i - 1]):
+                continue
+            sig += 1
+            fr = _nx_last_funding(sym)
+            if b30 >= -0.08 and (fr is None or fr < -0.0001):
+                print(f"[NVPAPER] N2s {sym} signal skipped: funding {fr} < -0.01%"); continue
+            px = get_current_price(sym) or C[i]
+            sl = px + cfg["k"] * atr
+            R = sl - px
+            if R <= 0:
+                continue
+            NV["n2s"][sym] = {"eng": "N2s", "sym": sym, "side": "SHORT", "entry": px, "sl": sl, "sl0": sl, "R": R,
+                              "qty": cfg["risk"] / R, "risk": cfg["risk"], "open_ts": time.time(), "best": px,
+                              "trailing": False, "held": False, "level": lvl}
+            NV["n2s_last"][sym] = time.time(); n += 1
+            print(f"[NVPAPER] OPEN N2s {sym} SHORT @ {px:.6g} SL {sl:.6g} (1.5 ATR) retest of {lvl:.6g}, breadth {br * 100:.0f}%")
+        except Exception as ex:
+            print(f"[NVPAPER N2s {sym}] {ex}")
+    for k_ in [k_ for k_, v_ in NV["n2s_last"].items() if v_ < time.time() - 2 * 86400]:
+        NV["n2s_last"].pop(k_, None)
+    print(f"[NVPAPER] N2s {hh} bar: BTC 30d {b30 * 100:+.1f}%, {bt['d200'] * 100:+.1f}% vs 200d avg, breadth {br * 100:.0f}% of {cnt}, "
+          f"signals {sig}, opened {n}, open {len(NV['n2s'])}")
+
+
+def _n2s_close(sym, t, px, why_):
+    cfg = NV_CFG["N2s"]
+    slip = cfg["slip"] if why_ in ("stop", "trail", "entry") else 0.0
+    pnl = (t["entry"] - px) * t["qty"] - (cfg["cost"] + slip) * t["entry"] * t["qty"]
+    rec = {"eng": "N2s", "leg": "S", "sym": sym, "side": "SHORT", "entry": t["entry"], "exit": px, "why": why_,
+           "pnl": round(pnl, 2), "r": round(pnl / t["risk"], 2), "open_ts": t["open_ts"], "close_ts": time.time()}
+    with NV_LOCK:
+        NV["closed"].append(rec); NV["n2s"].pop(sym, None)
+    print(f"[NVPAPER] CLOSE N2s {sym} SHORT {why_} {rec['r']:+.2f}R pnl {pnl:+.2f}")
+    try:
+        send_paper(f"📝 N-PAPER v2 {'✅' if pnl > 0 else '❌'} N2s {sym} SHORT · {why_} · {rec['r']:+.2f}R · "
+                   f"{'+' if pnl >= 0 else '-'}${abs(pnl):.2f}")
+    except Exception:
+        pass
+
+
+def nv_n2s_tick():
+    cfg = NV_CFG["N2s"]; now = time.time()
+    for sym, t in list(NV["n2s"].items()):
+        try:
+            lo, hi, last = _np_range(sym, t.get("chk", t["open_ts"]), t["open_ts"])
+            t["chk"] = now
+            if lo is None or last is None:
+                continue
+            E, R = t["entry"], t["R"]
+            if hi >= t["sl"]:                        # stop / trail / entry stop (fills at the worse of level and last)
+                why_ = "trail" if t["trailing"] else ("entry" if t["held"] else "stop")
+                _n2s_close(sym, t, max(t["sl"], last) if last > t["sl"] else t["sl"], why_); continue
+            if t["held"] and not t["trailing"] and lo <= E - cfg["take"] * R:
+                _n2s_close(sym, t, E - cfg["take"] * R, "take3R"); continue
+            t["best"] = min(t["best"], lo)
+            pk = (E - t["best"]) / R
+            if pk >= cfg["trail_on"]:
+                t["trailing"] = True
+                t["sl"] = min(t["sl"], E - max(cfg["floor"], pk - 1.0) * R)
+            if not t["held"] and now >= t["open_ts"] + cfg["hold_d"] * 86400:
+                t["held"] = True
+                t["sl"] = min(t["sl"], E)
+                if last >= t["sl"]:                  # already above the moved stop: out at the last price
+                    _n2s_close(sym, t, last, "entry"); continue
+        except Exception as ex:
+            print(f"[NVPAPER N2s OPEN {sym}] {ex}")
+
+
 def nv_scan(hour_ts):
     b30, b24 = _nv_btc(hour_ts)
-    for fn, args in ((nv_n1_scan, (hour_ts, b30)), (nv_n6_scan, (hour_ts, b30, b24)), (nv_n7_scan, (hour_ts, b30))):
+    for fn, args in ((nv_n1_scan, (hour_ts, b30)), (nv_n6_scan, (hour_ts, b30, b24)), (nv_n7_scan, (hour_ts, b30)),
+                     (nv_n2s_scan, (hour_ts, b30))):
         try:
             fn(*args)
         except Exception as ex:
@@ -15414,9 +15585,9 @@ def nv_summary():
     days = max(1e-9, (time.time() - NV["start_ts"]) / 86400.0)
     out = [f"N-PAPER v2 (fixed N1v2 / N6v3 / N7v2 / N5v2, paper only) since "
            f"{datetime.fromtimestamp(NV['start_ts'], timezone.utc).strftime('%m-%d %H:%M')} UTC ({days:.1f} days):"]
-    for name in ("N1v2", "N6v3", "N7v2", "N5v2"):
+    for name in ("N1v2", "N6v3", "N7v2", "N5v2", "N2s"):
         rows = [x for x in C if x["eng"] == name]
-        op = sum(1 for t in NV["open"].values() if t["eng"] == name)
+        op = len(NV.get("n2s", {})) if name == "N2s" else sum(1 for t in NV["open"].values() if t["eng"] == name)
         pend = sum(1 for p in NV["pending"].values() if p.get("eng", "N1v2") == name)
         if not rows:
             out.append(f"  {name}: 0 closed | open {op}" + (f" | limits waiting {pend}" if pend else ""))
@@ -15441,6 +15612,10 @@ def nv_loop():
         try:
             if not api_backoff_active():
                 nv_tick()
+                try:
+                    nv_n2s_tick()
+                except Exception as ex:
+                    print(f"[NVPAPER N2s TICK] {ex}")
             d_ = datetime.now(timezone.utc).strftime("%Y%m%d")
             if datetime.now(timezone.utc).hour == 19 and _nv_last_report["day"] != d_:
                 _nv_last_report["day"] = d_

@@ -15330,8 +15330,13 @@ def _n2s_ok_coin(d, i):
     return atr
 
 
+N2S_ON = False   # 12-24: Faisal's hard gate, win >= 50% realised; N2s backtest win 25% -> off paper (no new entries)
+
+
 def nv_n2s_scan(hour_ts, b30):
     cfg = NV_CFG["N2s"]
+    if not N2S_ON:
+        return
     hh = datetime.fromtimestamp(hour_ts / 1000, timezone.utc).strftime("%m-%d %H:%M")
     bt = _n2s_btc()
     if b30 is None or bt is None:

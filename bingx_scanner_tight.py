@@ -13674,6 +13674,9 @@ def _nx_n5_signal(bars, br_sig):
         if not (bot <= C[i - 1] <= top):
             i += 1
             continue
+        if bot <= 0 or (top - bot) / bot > N5_BOX_MAX:      # 2026-12-24 N5 v4: box height <= 30%
+            i += 1
+            continue
         if C[i] < bot:
             side = 1
         elif C[i] > top:
@@ -13714,6 +13717,8 @@ def nx_n5_scan(bar4_ts):
         k["coins"] += 1
         if sym in e["open"] or sym in e["pending"]:
             continue
+        if len(e["open"]) + len(e["pending"]) >= e["max_concurrent"]:   # 2026-12-24 N5 v4: cap 40 open + limits
+            break
         k["free"] += 1
         try:
             while api_backoff_active():
@@ -13738,7 +13743,7 @@ def nx_n5_scan(bar4_ts):
                 continue
             found += 1
             prec = symbol_precision.get(sym, 4)
-            qty = nx_min_qty(sym, round(nx_risk(e["risk"], NX_RISK_PCT_GOOD) / R, prec), R)
+            qty = nx_min_qty(sym, round(N5_RISK_USD / R, prec), R)
             if qty <= 0:
                 why("N5", sym, "setup skipped: below BingX minimum order even at 6% risk")
                 continue
@@ -13817,7 +13822,7 @@ def nx_n5_pending():
                 # earlier kept the old size) and check the ceiling WITH this order's own margin.
                 try:
                     _R = abs(p["entry"] - p["sl"])
-                    _q = nx_min_qty(sym, round(nx_risk(e["risk"], NX_RISK_PCT_GOOD) / _R, symbol_precision.get(sym, 4)), _R) if _R > 0 else 0
+                    _q = nx_min_qty(sym, round(N5_RISK_USD / _R, symbol_precision.get(sym, 4)), _R) if _R > 0 else 0
                     if _q <= 0:
                         with NX_LOCK:
                             e["pending"].pop(sym, None)
@@ -13981,6 +13986,18 @@ N5_FNG_MIN = 22
 # 2026-12-14: breadth threshold 0.75 -> 0.70. Binance 2021-2026 with F&G>22: more trades AND more $ in every year
 # (tr/wk 4.6/3.2/7.8/14.0/16.9/12.1 vs 3.4/2.9/6.1/11.8/15.7/8.5; $/wk +1.4/+6.4/+2.1/+22.8/+28.3/+20.2 vs +0.5/+5.0/+1.0/+9.5/+24.0/+18.2)
 N5_BT = 0.70
+# 2026-12-24 N5 v4 LIVE (Faisal: "n5 live kor. 10 dollar risk ei", chose "৪০টাই দাও" after the ~$400 open-risk warning):
+# box height <= 30%, up to 40 open + limits, fixed $10 risk per trade (no equity-% cap for N5). Rest unchanged:
+# breadth 0.70, capitulation pause for shorts (>= 90% of alts under EMA800 or median alt <= -40% from 30d high),
+# Fear & Greed > 22 switch, limit at box POC, stop 1 ATR(4h) beyond the manipulation, TP 1.5R, max 10 days.
+# Backtest (BingX live v3 1h, Dec25-Dec26): 11.5 trades/wk, 67% win, +$27/wk at $10 risk, peak notional ~$3,185.
+N5_BOX_MAX = 0.30
+N5_RISK_USD = 10.0
+try:
+    NX["n5"]["max_concurrent"] = 40
+    NX["n5"]["risk"] = N5_RISK_USD
+except Exception as _e:
+    print(f"[NX] N5 v4 setup: {_e}")
 _FNG = {"v": None, "day": None, "ts": 0}
 
 

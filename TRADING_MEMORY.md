@@ -202,3 +202,13 @@ Results files: chart-connector results branch `results/rb_*`.
 
 - 2026-12-25 (Faisal): N2, NS3 and NS4 are sized as on a $200 account = $3 risk a trade, while the balance is about $71 (he is adding money).
   Margin checks still use the real balance, so fewer trades fit at once until the money arrives. NS1 stays at $30.
+
+## EXP013 (2026-12-25, NSET): search for 6 new edges, about 109 separate ideas, NONE passed the bar
+Bar: win >= 50% and R:R >= 1:2 on realised trades. No bot change. Chosen on Binance 2020-24, shown on Binance 2025-26 and BingX. Scripts on chart-connector branch vm.
+- **30 event ideas** (`n_new.py`: listing age, OI, whales vs crowd, premium, funding, all-time lows/highs, hedged or not). Two looked good; both fell later: "crowd extremely long" short earns no more than a random coin shorted in the same hour (BingX +0.24R vs +0.22R); "new low, BTC hedge" is the GAP tab's S1.
+- **36 more with a same-hour random-coin control** (`n_new2.py`): none beats the control in both 2025-26 and BingX by a useful margin.
+- **Far limit orders and 13 factors as 8 long / 8 short weekly baskets** (`n_new3.py`): short side 0 of 360 settings positive in all sets; factor baskets not stable.
+- **Crash bid long** (`n_panic*.py`, 15m, 2020-26): every year 2020-24 positive, win 60-70%; 2025 35-45% and about 0R, 2026 about 0R. Many limits on 2025-10-10 were run through. Decayed, not for live.
+- **30-alt basket as one trade, 28 ideas** (`n_index.py`, `n_index2.py`): one real lead. Short the basket when it breaks its 5-day low after a calm week (7-day hourly volatility in its own lowest 40% of 30 days), stop 4.5%, target 2R, 72 h: Binance 2020-26 188 trades, 53%, +0.23R, t 2.3; BingX 0.4/wk, 47%, 1:1.7, +0.19R (few trades). Opposite side loses (-0.30R on the 7-day version), random hours about 0, not-calm breaks about 0. Below the bar and only about 0.5 trades a week.
+- **Worked:** the same-hour random control and unseen 2025-26 data removed every false edge. **Failed:** single-coin 1h signals of all kinds.
+- **Next:** calm-week break as a filter or on smaller groups of coins to get more trades; not another sweep of single-coin 1h signals.

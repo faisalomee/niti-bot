@@ -84,3 +84,14 @@ Results files: chart-connector results branch `results/rb_*`.
 - Failed: matched control (random coin, same hours) earns about the same -> the edge is the gate, not N1's coin choice.
   Win >= 50% together with R:R >= 2 was not found in any config.
 - Next: paper result; find a coin filter for N1 that beats the control inside the gate.
+
+---
+
+# EXP005 (2026-12-24) - N3 BTC gate (live)
+
+- Baseline (exact live N3, $30 notional): profitable in all 5 sets, 61-65% win; a random coin shorted in the same hours loses in all 5.
+- Change: live N3 skips new shorts while BTC 24h < -2%. Paper still takes all spikes (comparison).
+- $/wk before -> after: BingX 1y +8.36 -> +9.41 (18.9/wk, 63%), 2025-26 +4.85 -> +5.03, 2023-24 +1.04 -> +1.03, 2020-21 +0.35 -> +0.83,
+  2022 +0.62 -> +0.75. Max drawdown lower in all 5.
+- Failed: 399 other exit / entry combinations: none better in all 5 sets. Upper-wick filter: fewer dollars.
+- Next: compare live and paper N3 on the hours the gate was closed.

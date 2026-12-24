@@ -14942,12 +14942,37 @@ def _np_orig_n2z_open(sym, sig, bar_ts):
 
 _ev_orig_n3_live = _np_orig_n3_open
 
+# 2026-12-24 LIVE N3 BTC gate (Faisal: "n3 live koro"): no new N3 short while BTC is down more than 2% over 24h.
+# chart-connector vm/n3_confirm.py, exact live N3 as baseline, $30 notional, $/wk before -> after: BingX live 1y +8.36 -> +9.41,
+# Binance 2025-26 +4.85 -> +5.03, 2023-24 +1.04 -> +1.03, 2020-21 +0.35 -> +0.83, 2022 +0.62 -> +0.75; max drawdown lower in all
+# five. PAPER keeps taking every N3 spike, so the gate is measured live (paper rows say "live: BTC gate").
+N3_BTC24_MIN = -0.02
+_N3_B24 = {"bar": None, "v": None}
+
+
+def n3_btc24(bar_ts):
+    """BTC return over the 24 hours that end with the bar bar_ts. None (gate open) if BingX gives no clean bars."""
+    if _N3_B24["bar"] == bar_ts and _N3_B24["v"] is not None:
+        return _N3_B24["v"]
+    v = None
+    try:
+        c = {x[0]: x[4] for x in _nx_bars("BTC-USDT", "1h", 40, NX_H1)}
+        if c.get(bar_ts) and c.get(bar_ts - 24 * NX_H1):
+            v = c[bar_ts] / c[bar_ts - 24 * NX_H1] - 1
+    except Exception as ex:
+        print(f"[N3 BTC GATE] {ex}")
+    _N3_B24.update(bar=bar_ts, v=v)
+    return v
+
 
 def _np_orig_n3_open(sym, sig, bar_ts):
     _ev = nx_event_pause()
     if _ev:
         globals()["why"]("N3", sym, f"spike not opened: event pause ({_ev})")
         return "event pause"
+    b24 = n3_btc24(bar_ts)
+    if b24 is not None and b24 < N3_BTC24_MIN:
+        return f"BTC gate: BTC 24h {b24 * 100:+.1f}% below {N3_BTC24_MIN * 100:.0f}%"
     return _ev_orig_n3_live(sym, sig, bar_ts)
 
 

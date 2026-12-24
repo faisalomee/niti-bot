@@ -16396,7 +16396,10 @@ def ns4_live_open(sym, stp, bar_ts):
             globals()["why"]("NS4", sym, "signal not opened: a BTC long that is not ours is open")
             return "btc busy"
         usd = nx_risk(e["risk"], e["risk_pct"]) / stp
-        bq = round(usd / bx, prec)
+        # small account: BTC trades in steps of 0.0001 (about $5), so the coin leg is cut down to whole BTC steps
+        bq = max(step, round(int(usd / bx / step + 1e-9) * step, prec))
+        if bq * bx < usd:
+            usd = bq * bx
         if bq < max(step, float(symbol_min_qty.get(NS4_BTC, 0) or 0)) or abs(bq * bx / usd - 1) > 0.25:
             globals()["why"]("NS4", sym, f"signal not opened: ${usd:.1f} is too small for the BTC hedge")
             return "hedge too small"
@@ -16407,7 +16410,7 @@ def ns4_live_open(sym, stp, bar_ts):
             globals()["why"]("NS4", sym, f"signal not opened: both legs need ${need:.1f} margin, room ${room:.1f}")
             return "margin"
         due = (bar_ts + NX_H1) / 1000.0 + NS4_CFG["hold_h"] * 3600
-        r = _np_orig_market_open(e, sym, "SHORT", px * (1 + stp), px * (1 - stp * NS4_CFG["tp"]), e["risk"], {"exit_due": due, "bar_ts": bar_ts})
+        r = _np_orig_market_open(e, sym, "SHORT", px * (1 + stp), px * (1 - stp * NS4_CFG["tp"]), usd * stp, {"exit_due": due, "bar_ts": bar_ts})
         if r != "opened":
             return r
         t = e["open"][sym]

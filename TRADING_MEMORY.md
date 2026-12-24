@@ -58,3 +58,16 @@ Results files: chart-connector results branch `results/rb_*`.
 ## Next Experiment
 
 - Sizing for the $33 test (ruin risk), decided by Faisal.
+
+---
+
+# EXP003 (2026-12-24) - N5 v4 live rules corrected
+
+- Problem: live commit 86c3abe sent no N5 order (Fear & Greed > 22 switch, F&G 5-14) and its rules were not the approved v4.
+- Change: market entry after the 4h expansion close, TP 2R, gate over-EMA50 share < 20% / > 80% + EMA800 share side rule,
+  box/close <= 30%, stop >= 1.67%, no F&G, cap 40, risk $3 or 1.5% of equity, $17 margin left for N3.
+- Result (chart-connector vm/n5_exact.py, $10 risk, cap 40, fees + 0.05% slip): old live -> v4, $/wk
+  BingX live 1y +5.0 -> +15.7 (63% win, 8.2/wk); Binance 2022 +7.0 -> +11.6 (67%); 2020-21 +0.1 -> +3.2 (53%);
+  2023-24 +11.4 -> +24.8 (59%); 2025-26 +9.0 -> +17.5 (58%). Avg win / avg loss 1.0-1.4. Flip loses in all five.
+- Failed: few slots (cap 8-10) in 2025-26 is about flat; $10 risk on $200 dropped to $80.
+- Next: compare the first live fills with the signal close (entry is 4-5 min after the 4h close).

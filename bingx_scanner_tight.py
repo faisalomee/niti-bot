@@ -13243,7 +13243,7 @@ def _nx_gate(e, sym, side, entry, sl, tp, need_margin):
     if nx_busy(sym, e["open"]):
         return "coin already used by another engine"
     used = nx_margin_used()
-    cap_ = nx_cap()
+    cap_ = nx_cap() - float(e.get("reserve", 0))     # 2026-12-24: N5 leaves room for N3
     if used + need_margin > cap_:
         return f"account full (in use ${used:.0f} of ${cap_:.0f}, need ${need_margin:.0f})"
     avail = get_available_margin()
@@ -13273,7 +13273,7 @@ def _nx_market_open(e, sym, side, sl, tp, risk, extra=None, tp_qty_frac=1.0):
         _nx_msg_signal(e, sym, side, px, sl, tp, "price already beyond the stop")
         return "bad stop"
     prec = symbol_precision.get(sym, 4)
-    risk = nx_risk(risk)
+    risk = nx_risk(risk, e.get("risk_pct"))
     qty = nx_min_qty(sym, round(risk / dist, prec), dist)
     if qty <= 0:
         _nx_msg_signal(e, sym, side, px, sl, tp, "below BingX minimum order even at 6% risk")
@@ -13674,9 +13674,6 @@ def _nx_n5_signal(bars, br_sig):
         if not (bot <= C[i - 1] <= top):
             i += 1
             continue
-        if bot <= 0 or (top - bot) / bot > N5_BOX_MAX:      # 2026-12-24 N5 v4: box height <= 30%
-            i += 1
-            continue
         if C[i] < bot:
             side = 1
         elif C[i] > top:
@@ -13693,33 +13690,69 @@ def _nx_n5_signal(bars, br_sig):
             i += 1
             continue
         if e_ == n - 1:
-            if br_sig is None or not ((side == 1 and br_sig < 1 - N5_BT) or (side == -1 and br_sig > N5_BT)):
-                return None
             ext = min(L[i:e_ + 1]) if side == 1 else max(H[i:e_ + 1])
             sl = ext - side * 1.0 * atr[e_]
-            return {"side": side, "i_t": T[i], "box_a": T[i - 40], "top": top, "bot": bot, "sl": sl, "sig_t": T[e_] + NX_H4}
+            return {"side": side, "i_t": T[i], "box_a": T[i - 40], "top": top, "bot": bot, "sl": sl, "sig_t": T[e_] + NX_H4,
+                    "c": C[e_], "box": (top - bot) / C[e_]}
         i = e_ + 1
     return None
 
 
+def nx_n5_state(hs):
+    """Market state for N5 v4 at the close of the 1h bar hs, exactly as vm/n5_exact.py: over liquid alts (7-day average
+    quote volume >= $1M/day, 200+ bars) br = share under the 1h EMA800 (coins with 800+ bars), ab = share over the 1h EMA50.
+    Returns (br, ab, liquid set); br/ab are None with fewer than 20 coins."""
+    liq = set()
+    below = above = 0
+    for sym, d in list(NXC.items()):
+        try:
+            if not d["t"] or d["t"][-1] != hs or d["n"] < 200 or d["t"][0] > hs - 168 * NX_H1:
+                continue
+            q = 0.0
+            k = len(d["t"]) - 2                            # the 168 hours before this bar
+            while k >= 0 and d["t"][k] >= hs - 168 * NX_H1:
+                q += d["qv"][k]
+                k -= 1
+            if q / 7.0 < 1e6:
+                continue
+            liq.add(sym)
+            c = d["c"][-1]
+            if d["n"] >= 800 and c < d["ema"]:
+                below += 1
+            cs = d["c"][-600:]
+            e50 = cs[0]
+            for x in cs[1:]:
+                e50 += (x - e50) * 2.0 / 51
+            if c > e50:
+                above += 1
+        except Exception:
+            pass
+    n = len(liq)
+    return (below / n, above / n, liq) if n >= 20 else (None, None, liq)
+
+
+def nx_n5_gate(side, br, ab):
+    """N5 v4 market gate (side +1 long / -1 short)."""
+    if br is None or ab is None or not (ab < N5_AB_LO or ab > 1 - N5_AB_LO):
+        return False
+    return br < 0.45 if side == 1 else 0.55 < br < 0.92
+
+
 def nx_n5_scan(bar4_ts):
-    """bar4_ts = open time of the 4h bar that just closed."""
+    """N5 v4 as approved: MARKET entry right after the 4h bar that completes the expansion. bar4_ts = its open time."""
     e = NX["n5"]
-    br = NXB["hist"].get(bar4_ts + NX_H4 - NX_H1)
-    found = 0
-    if br is None or not (br > N5_BT or br < 1 - N5_BT):
-        e["last_note"] = (f"{datetime.fromtimestamp(bar4_ts / 1000 + 14400, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
-                          f"breadth {'n/a' if br is None else f'{br * 100:.0f}%'} not extreme - no setups possible")
-        why_funnel("N5", bar4_ts, [("coins", len(NXC))], f"NO SCAN - breadth {'n/a' if br is None else f'{br * 100:.0f}%'} not > 70% / < 30%")
+    hs = bar4_ts + NX_H4 - NX_H1
+    when = datetime.fromtimestamp(bar4_ts / 1000 + 14400, timezone.utc).strftime('%m-%d %H:%M')
+    br, ab, liq = nx_n5_state(hs)
+    st_ = (f"under EMA800 {'n/a' if br is None else f'{br * 100:.0f}%'}, over EMA50 {'n/a' if ab is None else f'{ab * 100:.0f}%'} "
+           f"of {len(liq)} liquid alts")
+    if not (nx_n5_gate(1, br, ab) or nx_n5_gate(-1, br, ab)):
+        e["last_note"] = f"{when} UTC: {st_} - gate closed"
+        why_funnel("N5", bar4_ts, [("coins", len(NXC))], f"NO SCAN - gate closed ({st_}; needs over-EMA50 < 20% or > 80%)")
         return
-    k = dict.fromkeys(("coins", "free", "4h bars ok", "AMD setup on this bar", "setup kept"), 0)
-    for sym in list(NXC.keys()):
-        k["coins"] += 1
-        if sym in e["open"] or sym in e["pending"]:
-            continue
-        if len(e["open"]) + len(e["pending"]) >= e["max_concurrent"]:   # 2026-12-24 N5 v4: cap 40 open + limits
-            break
-        k["free"] += 1
+    k = dict.fromkeys(("liquid coins", "4h bars ok", "AMD setup on this bar", "side fits market", "box<=30% & size ok", "opened"), 0)
+    for sym in sorted(liq):
+        k["liquid coins"] += 1
         try:
             while api_backoff_active():
                 time.sleep(20)
@@ -13732,36 +13765,32 @@ def nx_n5_scan(bar4_ts):
             if not s:
                 continue
             k["AMD setup on this bar"] += 1
-            if s["side"] == -1 and nx_capitulation(bar4_ts + NX_H4 - NX_H1)[0]:
-                why("N5", sym, "short setup skipped: capitulation pause")
+            d = s["side"]
+            if not nx_n5_gate(d, br, ab):
+                why("N5", sym, f"setup skipped: {'long' if d == 1 else 'short'} not allowed now ({st_})")
                 continue
-            poc = _nx_poc(sym, s["box_a"], s["i_t"], s["bot"], s["top"])
-            side = "LONG" if s["side"] == 1 else "SHORT"
-            R = (poc - s["sl"]) * s["side"]
-            if R <= 0:
-                why("N5", sym, "setup skipped: POC is beyond the stop")
+            k["side fits market"] += 1
+            R = (s["c"] - s["sl"]) * d
+            if s["box"] > N5_BOX_MAX or R <= 0 or s["c"] / R > N5_NOTIONAL_X:
+                why("N5", sym, f"setup skipped: box {s['box'] * 100:.0f}%, stop {R / s['c'] * 100:.1f}% (needs box <= 30%, stop >= 1.7%)")
                 continue
-            found += 1
-            prec = symbol_precision.get(sym, 4)
-            qty = nx_min_qty(sym, round(N5_RISK_USD / R, prec), R)
-            if qty <= 0:
-                why("N5", sym, "setup skipped: below BingX minimum order even at 6% risk")
+            k["box<=30% & size ok"] += 1
+            px = get_current_price(sym)
+            if not px or abs(px / s["c"] - 1) > 0.25 * R / s["c"]:   # price already ran > 0.25R from the signal close
+                why("N5", sym, "setup skipped: price moved more than 0.25R from the signal close")
                 continue
-            k["setup kept"] += 1
-            lev = _nx_lev(e, sym, R / poc)
-            with NX_LOCK:
-                e["pending"][sym] = {"symbol": sym, "side": side, "entry": poc, "sl": s["sl"],
-                                     "tp": poc + s["side"] * 1.5 * R, "qty": qty, "lev": lev, "oid": None,
-                                     "expire": (s["sig_t"] + 80 * NX_H4) / 1000.0, "sig_t": s["sig_t"]}
-            send_tg(f"📌 N5 setup {sym} {side}: limit at POC {px_round(sym, poc)} | SL {px_round(sym, s['sl'])} | "
-                    f"TP {px_round(sym, poc + s['side'] * 1.5 * R)} (1.5R) | valid "
-                    f"{datetime.fromtimestamp(e['pending'][sym]['expire'], timezone.utc).strftime('%m-%d %H:%M')} UTC")
+            tp = s["c"] + d * N5_TP_R * R
+            res = _nx_market_open(e, sym, "LONG" if d == 1 else "SHORT", s["sl"], tp, e["risk"],
+                                  {"exit_due": s["sig_t"] / 1000.0 + 10 * 86400, "bar_ts": bar4_ts})
+            if res == "opened":
+                k["opened"] += 1
+            else:
+                why("N5", sym, f"signal not opened: {res}")
         except Exception as ex:
             print(f"[N5 SCAN {sym}] {ex}")
     nx_save()
-    why_funnel("N5", bar4_ts, list(k.items()), f"breadth {br * 100:.0f}%, {len(e['pending'])} pending limit(s)")
-    e["last_note"] = (f"{datetime.fromtimestamp(bar4_ts / 1000 + 14400, timezone.utc).strftime('%m-%d %H:%M')} UTC: "
-                      f"breadth {br * 100:.0f}%, {found} new setup(s), {len(e['pending'])} pending")
+    why_funnel("N5", bar4_ts, list(k.items()), st_)
+    e["last_note"] = f"{when} UTC: {st_}, {k['opened']} opened"
 
 
 def nx_n5_pending():
@@ -13801,7 +13830,7 @@ def nx_n5_pending():
                     continue
                 if info and info["status"] in ("CANCELLED", "CANCELED", "EXPIRED", "REJECTED"):
                     p["oid"] = None
-            if now >= p["expire"]:
+            if True:      # 2026-12-24: N5 v4 enters at market, old POC limits are pulled and dropped
                 if p.get("oid"):
                     cancel_order(sym, p["oid"])
                 with NX_LOCK:
@@ -13991,8 +14020,21 @@ N5_BT = 0.70
 # breadth 0.70, capitulation pause for shorts (>= 90% of alts under EMA800 or median alt <= -40% from 30d high),
 # Fear & Greed > 22 switch, limit at box POC, stop 1 ATR(4h) beyond the manipulation, TP 1.5R, max 10 days.
 # Backtest (BingX live v3 1h, Dec25-Dec26): 11.5 trades/wk, 67% win, +$27/wk at $10 risk, peak notional ~$3,185.
+# 2026-12-24 (second fix): the commit above did NOT run the rules that gave the 67% / +$27 test. It kept the POC limit,
+# TP 1.5R, the 70/30 breadth gate and the Fear & Greed > 22 switch (F&G was 5-14 since 12-09, so N5 sent no order at all).
+# Now the approved v4: MARKET entry after the expansion close, TP 2R, gate = over-EMA50 share < 20% or > 80% AND long only
+# with < 45% / short only with 55-92% of liquid alts under EMA800, coin 7-day volume >= $1M/day, box / close <= 30%,
+# stop >= 1.67% away, 10 days, no F&G. vm/n5_exact.py, $10 risk, cap 40, win / $ per week: BingX live 1y 63% +15.7,
+# Binance 2022 67% +11.6, 2020-21 53% +3.2, 2023-24 59% +24.8, 2025-26 58% +17.5; side flipped loses in all five.
 N5_BOX_MAX = 0.30
-N5_RISK_USD = 10.0
+N5_AB_LO = 0.20
+N5_TP_R = 2.0
+N5_NOTIONAL_X = 60.0
+# Size: $3 (1.5% of equity). vm/n5_acct.py on a real $200 account with BingX margin: at $10 only 10-11 trades fit and the
+# account fell to $80 (2025-26); at $3 up to 36-40 fit, $/wk +4.5 / +3.4 / +1.0 / +5.7 / +3.3, lowest $128.
+N5_RISK_USD = 3.0
+NX["n5"]["risk_pct"] = 0.015
+NX["n5"]["reserve"] = 17.0
 try:
     NX["n5"]["max_concurrent"] = 40
     NX["n5"]["risk"] = N5_RISK_USD
@@ -14212,7 +14254,7 @@ def nx_status_lines():
     out = [f"Breadth: {NXB['note']} | account: margin in use ${nx_margin_used():.0f} / ${nx_cap():.0f}",
            nx_capitulation()[1]]
     desc = {"n1": "funding squeeze SHORT 1h, stop 5 ATR, TP 0.4R, 48h",
-            "n5": "4h AMD, limit at box POC, TP 1.5R, ON only while yesterday Fear&Greed > 22",
+            "n5": "4h AMD v4, market entry after the expansion close, TP 2R, 10 days",
             "n6": "EMA40 pullback SHORT + RK 2h Sell, stop 3 ATR, 50% at 0.75R, TP 4R, ON only breadth > 70%",
             "n7": "deep-dip LONG 1h, stop 8x ATR/2, trail +5%/1.5%, 4 days"}
     for k, e in NX.items():
@@ -14582,7 +14624,7 @@ def np_tick():
     # N5 paper limits: fill only while the switch is on (Fear & Greed > 22), like live
     for sym, p in list(NP["pending"].items()):
         try:
-            if now >= p["expire"]:
+            if True:      # 2026-12-24: old N5 POC paper limits dropped (N5 v4 enters at market)
                 with NP_LOCK:
                     NP["pending"].pop(sym, None)
                 continue

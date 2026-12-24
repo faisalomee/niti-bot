@@ -13368,8 +13368,15 @@ def nx_finalize(e, sym, t, reason, pos=None):
 def nx_n1_scan(hour_ts):
     e = NX["n1"]
     sigs = 0
-    cap_on, cap_note = nx_capitulation(hour_ts)
-    if cap_on:
+    # 2026-12-24 N1 v3 (chart-connector vm/n1_front2.py): entry unchanged, exits TP 0.4R / 48h -> TP 2R / 168h, and only while
+    # < 30% of liquid alts are over their 1h EMA50 and 55-92% are under EMA800. At real costs the 0.4R target was break-even
+    # or negative (Binance 2020-24 -0.02..-0.06R). v3 at $10 risk, trades/wk, win, $/wk: Binance 2022 4.9 58% +12.1; 2020-21
+    # 2.4 51% +1.3; 2023-24 4.8 52% +2.5; 2025-26 11.3 53% +6.4; BingX live 1y 5.4 62% +13.1. A random coin shorted in the same
+    # hours earns about the same, so the edge is the market gate (shared with N5 v4) -> paper only.
+    br_, ab_, _l = nx_n5_state(hour_ts)
+    if br_ is None or not (ab_ < 0.30 and 0.55 < br_ < 0.92):
+        cap_note = (f"N1 gate closed (under EMA800 {'n/a' if br_ is None else f'{br_ * 100:.0f}%'}, "
+                    f"over EMA50 {'n/a' if ab_ is None else f'{ab_ * 100:.0f}%'}; needs 55-92% and < 30%)")
         e["last_note"] = f"{datetime.fromtimestamp(hour_ts / 1000 + 3600, timezone.utc).strftime('%m-%d %H:%M')} UTC: {cap_note}"
         why_funnel("N1", hour_ts, [("coins", len(NXC))], "NO SCAN - " + cap_note)
         return
@@ -13425,9 +13432,9 @@ def nx_n1_scan(hour_ts):
                 why("N1", sym, f"signal skipped: stop {dist / C[i] * 100:.1f}% away (allowed 1-25%)")
                 continue
             k["stop 1..25%"] += 1
-            tp = C[i] - 0.4 * dist
+            tp = C[i] - 2.0 * dist
             sigs += 1
-            due = (hour_ts + 49 * NX_H1) / 1000.0
+            due = (hour_ts + 169 * NX_H1) / 1000.0
             if _nx_market_open(e, sym, "SHORT", sl, tp, e["risk"], {"exit_due": due, "fr": fr, "bar_ts": hour_ts}) == "opened":
                 k["opened"] += 1
         except Exception as ex:
@@ -14253,7 +14260,7 @@ def nx_startup_verify():
 def nx_status_lines():
     out = [f"Breadth: {NXB['note']} | account: margin in use ${nx_margin_used():.0f} / ${nx_cap():.0f}",
            nx_capitulation()[1]]
-    desc = {"n1": "funding squeeze SHORT 1h, stop 5 ATR, TP 0.4R, 48h",
+    desc = {"n1": "funding squeeze SHORT 1h v3 (paper), stop 5 ATR, TP 2R, 168h, weak-alt gate",
             "n5": "4h AMD v4, market entry after the expansion close, TP 2R, 10 days",
             "n6": "EMA40 pullback SHORT + RK 2h Sell, stop 3 ATR, 50% at 0.75R, TP 4R, ON only breadth > 70%",
             "n7": "deep-dip LONG 1h, stop 8x ATR/2, trail +5%/1.5%, 4 days"}
@@ -14524,7 +14531,8 @@ def _np_admit(e, sym, side, entry, sl, risk):
 
 # 2026-12-20 (Faisal: "puraton N1 bondho koro"): old N1 paper (TP 0.4R) takes no new paper trades; the fixed N1v2 runs in
 # the NV paper book. Already-open old-N1 paper trades close on their own stop / TP / time exits. Old N1 left out of the summary.
-NP_STOPPED = {"N1": "2026-12-20, replaced by N1v2 in the NV paper book"}
+NP_STOPPED = {}      # 2026-12-24: N1 paper back on with the v3 rules (old 0.4R trades stay out of its score)
+NP_N1V3_TS = 1798082700     # 2026-12-24 03:25 UTC
 print(f"[NPAPER] old paper engines stopped: {NP_STOPPED}")
 _np_orig_market_open = _nx_market_open
 
@@ -14704,7 +14712,7 @@ def np_summary():
     for name in ("N1", "N2", "N3", "N5", "N6", "N7"):
         if name in NP_STOPPED and not any(t["eng"] == name for t in NP["open"].values()):
             continue
-        rows = [x for x in C if x["eng"] == name]
+        rows = [x for x in C if x["eng"] == name and (name != "N1" or x["open_ts"] >= NP_N1V3_TS)]
         n = len(rows)
         if not n:
             out.append(f"  {name}: 0 closed | open {sum(1 for t in NP['open'].values() if t['eng'] == name)}")

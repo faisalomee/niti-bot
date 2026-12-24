@@ -71,3 +71,16 @@ Results files: chart-connector results branch `results/rb_*`.
   2023-24 +11.4 -> +24.8 (59%); 2025-26 +9.0 -> +17.5 (58%). Avg win / avg loss 1.0-1.4. Flip loses in all five.
 - Failed: few slots (cap 8-10) in 2025-26 is about flat; $10 risk on $200 dropped to $80.
 - Next: compare the first live fills with the signal close (entry is 4-5 min after the 4h close).
+
+---
+
+# EXP004 (2026-12-24) - N1 v3 (paper)
+
+- Why N1 lost: TP 0.4R gives 61-71% win but avg win is half the avg loss; at real costs R/trade is -0.02..-0.08 on Binance
+  2020-24 and +0.01..+0.05 on 2025-26 / BingX. 4,032 stop/target/hold/switch/filter configs: none passed every train year.
+- Change: same entry, TP 2R, 168 h, only while < 30% of liquid alts are over EMA50 and 55-92% under EMA800 (N5's gate).
+- Result ($10 risk, chart-connector vm/n1_front2.py): BingX 5.4/wk 62% +$13.1/wk; Binance 2022 4.9/wk 58% +12.1;
+  2020-21 2.4/wk 51% +1.3; 2023-24 4.8/wk 52% +2.5; 2025-26 11.3/wk 53% +6.4. Max DD 28R. Avg win/loss 1.0-1.4.
+- Failed: matched control (random coin, same hours) earns about the same -> the edge is the gate, not N1's coin choice.
+  Win >= 50% together with R:R >= 2 was not found in any config.
+- Next: paper result; find a coin filter for N1 that beats the control inside the gate.

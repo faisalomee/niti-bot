@@ -122,3 +122,13 @@ Results files: chart-connector results branch `results/rb_*`.
 - Failed: crowded longs + 24h low break (N1); 7-day / 3-day low reclaim, retest of a 7-day breakout (N2); 7-day, 3-day and quiet-box
   up breaks (N7). None held on unseen 2025-26 and BingX together, bull-only gates included.
 - Next: first N1B paper trades against the test; N2 and N7 still have no passing version.
+
+---
+
+# NOTE (2026-12-24) - paper books lost and rebuilt
+
+- 08:09 UTC: Supabase timed out while the bot restarted for the N1B push. The N-PAPER and NVPAPER books loaded empty and were saved over the real ones.
+- Rebuilt from the Render logs (paper_restore_20261224.json): 82 closed trades one by one, 60 older ones as totals; equity $202.55, the same as the last log line.
+- Not recoverable: entry / exit of the 60 older trades, NVPAPER cooldowns and its exact start time (4 closed trades and 7 waiting limits are back).
+- Fix: reads retry, an unread paper book is never saved, failed saves are sent again every 45 s.
+- Live N7 JOE long lost its N7 book entry in the same outage (stop stayed on BingX); put back so the +5% / 1.5% trail works.

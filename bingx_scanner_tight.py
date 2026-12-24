@@ -8875,6 +8875,7 @@ def _sb_headers():
 
 _STATE_GUARD = ("np_books", "nv_books")   # 2026-12-24: never overwrite these on Supabase before they were read once
 _state_unread = set()
+_state_dirty = set()        # saves Supabase did not take; state_retry_loop sends the latest copy again
 
 
 def state_get(key, default=None, tries=3):
@@ -8933,13 +8934,31 @@ def state_put(key, value):
                               timeout=15)
             if r.status_code in (200, 201, 204):
                 _state_info["ok"] = True
+                _state_dirty.discard(key)
                 return True
             _state_info["ok"] = False
             _state_info["err"] = f"HTTP {r.status_code} {r.text[:120]}"
             print(f"[STATE PUT {key}] {_state_info['err']}")
         except Exception as e:
+            _state_dirty.add(key)
             print(f"[STATE PUT {key}] {e}")
     return False
+
+
+def state_retry_loop():
+    """2026-12-24: JOE (N7) was opened while Supabase was down and its book entry was lost at the next restart."""
+    while True:
+        time.sleep(45)
+        for key in list(_state_dirty):
+            if BOT_STOPPING["on"]:
+                return
+            try:
+                with open(_state_file(key)) as fh:
+                    v_ = json.load(fh)
+                if state_put(key, v_):
+                    print(f"[STATE] {key} saved on retry")
+            except Exception as e:
+                print(f"[STATE RETRY {key}] {e}")
 
 
 def state_status_text():
@@ -13237,6 +13256,20 @@ def nx_load():
                 e["pending"] = dict(x.get("pending") or {})
             if "watch" in e:
                 e["watch"] = dict(x.get("watch") or {})
+    try:                                    # 2026-12-24: live N7 JOE long (opened 08:02 UTC) lost from the book by the Supabase outage
+        if "JOE-USDT" not in NX["n7"]["open"] and time.time() < 1798095600 + 97 * 3600:
+            for p in get_open_positions():
+                if p["symbol"] == "JOE-USDT" and p["pos_side"] == "LONG" and abs(p["amt"] - 1294) < 1 and abs(p["avg"] / 0.01815 - 1) < 0.005:
+                    sid, sp, _a, _b = get_open_orders_for("JOE-USDT")
+                    with NX_LOCK:
+                        NX["n7"]["open"]["JOE-USDT"] = {
+                            "symbol": "JOE-USDT", "side": "LONG", "qty": p["amt"], "entry": p["avg"], "sl": sp or 0.01584181893843071, "tp": None,
+                            "sl_id": sid, "tp_id": None, "tp_tries": 0, "lev": 5, "open_ts": 1798099320.0, "gone": 0, "R": 0.00230818,
+                            "exit_due": 1798095600 + 97 * 3600, "peak": 0.01879, "armed": False, "bar_ts": 1798095600000}
+                    nx_save()
+                    print(f"[NX] JOE-USDT put back into the N7 book (stop {sp}, order {sid})")
+    except Exception as ex:
+        print(f"[NX JOE] {ex}")
     print("[NX] state loaded: " + ", ".join(f"{e['name']} open {len(e['open'])}" for e in NX.values()))
 
 
@@ -14496,7 +14529,7 @@ NX["n6"]["max_concurrent"] = 3
 
 
 def np_equity():
-    return NP_START + sum(x["pnl"] for x in NP["closed"])
+    return NP_START + sum(x["pnl"] for x in NP["closed"]) + (sum(c[2] for c in PAPER_FIX["carry"].values()) if PAPER_FIX else 0.0)
 
 
 def np_save():
@@ -14506,6 +14539,56 @@ def np_save():
                                    "closed": NP["closed"][-2000:], "start_ts": NP["start_ts"]})
     except Exception as ex:
         print(f"[NPAPER SAVE] {ex}")
+
+
+try:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "paper_restore_20261224.json")) as _fh:
+        PAPER_FIX = json.load(_fh)
+except Exception as _e:
+    PAPER_FIX = None
+    print(f"[PAPER FIX] file not read: {_e}")
+
+
+def np_restore_1224():
+    """2026-12-24 08:09 UTC: the paper books were wiped by a Supabase timeout at start-up. Trades rebuilt from the bot's logs."""
+    if not PAPER_FIX or "np_books" in _state_unread or any(x.get("src") == "render log" for x in NP["closed"]):
+        return
+    with NP_LOCK:
+        NP["closed"][:0] = [dict(x) for x in PAPER_FIX["np_closed"]]
+        NP["start_ts"] = PAPER_FIX["start_ts"]
+        for o in PAPER_FIX["np_open"]:
+            sym, eng = o["sym"], o["eng"]
+            cur = NP["open"].get(sym)
+            if cur and cur["eng"] != eng:
+                continue
+            if cur is None and any(x["sym"] == sym and x["eng"] == eng and x["close_ts"] > 1798099600 for x in NP["closed"]):
+                continue
+            R = abs(o["entry"] - o["sl"])
+            n6 = eng == "N6"
+            NP["open"][sym] = {"eng": eng, "sym": sym, "side": o["side"], "entry": o["entry"], "sl": o["sl"], "sl0": o["sl"], "tp": o["tp"],
+                               "qty": o["risk"] / R, "qty0": o["risk"] / R, "lev": _nx_lev({"lev": 10}, sym, R / o["entry"]), "R": R, "risk": o["risk"],
+                               "open_ts": o["t"], "exit_due": {"NT": o["t"] + 86400, "N6": o["t"] + 10 * 86400, "N7": 1798095600 + 97 * 3600}[eng],
+                               "live": "restored", "tp2": o["entry"] - 4 * R if n6 else None, "part": False if n6 else None,
+                               "peak": 0.01879 if sym == "JOE-USDT" else o["entry"], "armed": False, "realized": 0.0, "chk": 1798099600}
+        t = NP["open"].get("AT-USDT")           # its first half was booked at 0.75R on 12-23 (4h low 0.04208 < TP 0.04215)
+        if t and t.get("live") == "restored":
+            q = t["qty0"] / 2
+            t.update({"part": True, "qty": q, "sl": t["entry"], "realized": (t["entry"] - t["tp"]) * q - NP_COST * t["entry"] * q, "tp": t["tp2"]})
+    print(f"[PAPER FIX] N-PAPER restored: open {len(NP['open'])}, closed {len(NP['closed'])} + {sum(c[0] for c in PAPER_FIX['carry'].values())} older, equity ${np_equity():.2f}")
+    np_save()
+
+
+def nv_restore_1224():
+    if not PAPER_FIX or "nv_books" in _state_unread or any(x.get("src") == "render log" for x in NV["closed"]):
+        return
+    with NV_LOCK:
+        NV["closed"][:0] = [dict(x) for x in PAPER_FIX["nv_closed"]]
+        NV["start_ts"] = 1797811200            # 2026-12-21 00:00 UTC (NVPAPER went live 12-20; exact time lost)
+        for q in PAPER_FIX["nv_pending"]:
+            if q["sym"] not in NV["pending"] and q["sym"] not in NV["open"] and q["expire"] > time.time():
+                NV["pending"][q["sym"]] = {k: v_ for k, v_ in q.items() if k != "sym"}
+    print(f"[PAPER FIX] NVPAPER restored: pending {len(NV['pending'])}, closed {len(NV['closed'])}")
+    nv_save()
 
 
 def np_load():
@@ -14750,12 +14833,13 @@ def np_summary():
         if name in NP_STOPPED and not any(t["eng"] == name for t in NP["open"].values()):
             continue
         rows = [x for x in C if x["eng"] == name and (name != "N1" or x["open_ts"] >= NP_N1V3_TS)]
-        n = len(rows)
+        c0 = (PAPER_FIX or {}).get("carry", {}).get(name, [0, 0, 0.0])      # closed before the log window
+        n = len(rows) + c0[0]
         if not n:
             out.append(f"  {name}: 0 closed | open {sum(1 for t in NP['open'].values() if t['eng'] == name)}")
             continue
-        w = sum(1 for x in rows if x["pnl"] > 0)
-        p = sum(x["pnl"] for x in rows)
+        w = sum(1 for x in rows if x["pnl"] > 0) + c0[1]
+        p = sum(x["pnl"] for x in rows) + c0[2]
         out.append(f"  {name}: {n} closed | win {100.0 * w / n:.0f}% | {'+' if p >= 0 else '-'}${abs(p):.2f} | "
                    f"{(f'{n / days * 7:.1f} trades/wk' if days >= 1 else 'trades/wk after day 1')} | open {sum(1 for t in NP['open'].values() if t['eng'] == name)}")
     missed = [x for x in C if x.get("live") not in ("opened",)]
@@ -14777,6 +14861,7 @@ def np_loop():
         try:
             if "np_books" in _state_unread:
                 _book_reload("np_books", NP, NP_LOCK, "NPAPER")
+            np_restore_1224()
             if not api_backoff_active():
                 np_tick()
             d = datetime.now(timezone.utc).strftime("%Y%m%d")
@@ -15866,6 +15951,7 @@ def nv_loop():
         try:
             if "nv_books" in _state_unread:
                 _book_reload("nv_books", NV, NV_LOCK, "NVPAPER")
+            nv_restore_1224()
             if not api_backoff_active():
                 nv_tick()
                 try:
@@ -15980,6 +16066,7 @@ if __name__ == "__main__":
     Thread(target=n4_loop,                  daemon=True).start()   # N4 = funding-farmer short after settlement
     Thread(target=nx_loop,                  daemon=True).start()   # 2026-12-06 N1 (new), N5, N6, N7 + breadth
     Thread(target=paper_loop,               daemon=True).start()   # T-series paper fills / exits
+    Thread(target=state_retry_loop,         daemon=True).start()   # 2026-12-24 failed state saves are sent again
     Thread(target=np_loop,                  daemon=True).start()   # 2026-12-09 N-set $200 paper account
     Thread(target=nv_loop,                  daemon=True).start()   # 2026-12-20 N1v2 / N6v3 / N7v2 paper only
     Thread(target=fu_loop,                  daemon=True).start()   # Follow Up break alerts

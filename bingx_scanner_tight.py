@@ -2532,7 +2532,7 @@ def handle_telegram_commands():
                     PAPER_X["on"] = FU_CTRL["on"] = False
                     ema_alert_auto = False
                     switch_save()
-                    send_tg("ALL OFF: N3, N5 (live), every paper engine and the alerts. It stays off after a restart too.\n"
+                    send_tg("ALL OFF: N3, N5, N6B, NS4 (live), every paper engine and the alerts. It stays off after a restart too.\n"
                             "Open positions are NOT closed - they keep their stop, target and time exit.\n"
                             "Send /start to switch everything on again.")
                 # ---- Tight 2 Trapped-Block Fade: /t2_start /t2_stop ----
@@ -14426,7 +14426,9 @@ def nx_status_lines():
     desc = {"n1": "funding squeeze SHORT 1h v3 (paper), stop 5 ATR, TP 2R, 168h, weak-alt gate",
             "n5": "4h AMD v4, market entry after the expansion close, TP 2R, 10 days",
             "n6": "EMA40 pullback SHORT + RK 2h Sell, stop 3 ATR, 50% at 0.75R, TP 4R, ON only breadth > 70%",
-            "n7": "deep-dip LONG 1h, stop 8x ATR/2, trail +5%/1.5%, 4 days"}
+            "n7": "deep-dip LONG 1h, stop 8x ATR/2, trail +5%/1.5%, 4 days",
+            "n6b": "7-day range breakdown SHORT, stop and TP one box height, 7 days, only while BTC 30d < 0",
+            "ns4": "weak-coin SHORT + equal BTC LONG, first 4 days of a BTC bull, stop 5 ATR, TP 2x stop, 7 days"}
     for k, e in NX.items():
         on = "ON" if e["on"] else f"OFF - send /{k}_start"
         opens = ", ".join(f"{s} {t['side']}" for s, t in e["open"].items()) or "none"
@@ -14434,7 +14436,7 @@ def nx_status_lines():
         if k == "n5":
             extra = "\n  pending: " + (", ".join(f"{s} {p['side']} @ {px_round(s, p['entry'])}{' (on book)' if p.get('oid') else ''}"
                                                 for s, p in e["pending"].items()) or "none")
-        out.append(f"{e['name']} ({desc[k]}): {on} | risk ${e['risk']:.0f} {e['lev']}x | open {len(e['open'])}/{e['max_concurrent']}\n"
+        out.append(f"{e['name']} ({desc.get(k, '')}): {on} | risk ${e['risk']:.0f} {e['lev']}x | open {len(e['open'])}/{e['max_concurrent']}\n"
                    f"  open: {opens}{extra}\n  last: {e.get('last_note') or 'not yet'}")
     return "\n".join(out)
 
@@ -14473,7 +14475,7 @@ def _n_cmd_start(_on):
     for e in NX.values():
         e["on"] = True
     nx_save()
-    _on.append("N5 LIVE, N6B and the other paper engines")
+    _on.append("N5, N6B, NS4 LIVE and the paper engines")
 
 
 _origx_n_cmd_stop = _n_cmd_stop
@@ -15270,6 +15272,8 @@ def _n_handle_cmd(text):
         t = "/n3" + t[4:]
     elif t == "/n2" or t.startswith("/n2_"):
         t = "/n5" + t[3:]
+    elif t.startswith("/ns3_"):
+        t = "/n6b" + t[4:]
     return _nm_prev_cmd(t)
 
 
@@ -15859,7 +15863,7 @@ def n6b_signal(d, hour_ts):
 
 def n6b_scan(hour_ts):
     b30, _b24 = _nv_btc(hour_ts)
-    k = dict.fromkeys(("coins", "box broken down", "opened on paper"), 0)
+    k = dict.fromkeys(("coins", "box broken down", "opened live", "opened on paper"), 0)
     if b30 is None or b30 >= 0:
         why_funnel("N6B", hour_ts, [("coins", len(NXC))], f"NO SCAN - BTC 30d {'n/a' if b30 is None else f'{b30 * 100:+.1f}%'} (needs < 0)")
         return
@@ -15876,7 +15880,10 @@ def n6b_scan(hour_ts):
                 continue
             c = d["c"][-1]
             before = sym in NP["open"]
-            _np_open_generic(N6B, sym, "SHORT", px, c * (1 + ht), c * (1 - ht), N6B["risk"], time.time() + 168 * 3600, "N6B paper only")
+            # 2026-12-25 LIVE (Faisal: "shob live hobe"); the wrapped order function also books the same trade on paper
+            r_ = _nx_market_open(NX["n6b"], sym, "SHORT", c * (1 + ht), c * (1 - ht), NX["n6b"]["risk"],
+                                 {"exit_due": time.time() + 168 * 3600, "bar_ts": hour_ts})
+            k["opened live"] += 1 if r_ == "opened" else 0
             k["opened on paper"] += 1 if (sym in NP["open"] and not before) else 0
         except Exception as ex:
             print(f"[N6B SCAN {sym}] {ex}")
@@ -16106,7 +16113,7 @@ def nv_loop():
 
 
 # ============================================================================
-# 2026-12-25  NS4 = hedged weak-coin short at the start of a BTC bull. PAPER ONLY: there is no live order path here.
+# 2026-12-25  NS4 = hedged weak-coin short at the start of a BTC bull. Paper book here; live orders in ns4_live_open.
 # Handed over by the GAP tab (n4paper/AGENT_SYNC.md 12-24 14:50 UTC); exact signal = chart-connector vm/e4_sig.py key "S2". Do not tune.
 # ON only in the first 96 closed 1h bars after BTC closes above the mean of its last 720 closes. Then, with BTC 24h > +2%:
 # SHORT a coin with 24h < -2%, in the weakest 5% of the liquid coins (7-day volume > $2M a day) and under its 168h mean,
@@ -16183,7 +16190,7 @@ def ns4_scan(hour_ts):
     on = bull and age < 96
     # signals while the regime is off also start the 24 h cooldown; after a gap the last 72 bars are read again
     back = 72 if NS4["done"] < hour_ts - NX_H1 else 0
-    k = {"signal": 0, "opened on paper": 0}
+    k = {"signal": 0, "opened live": 0, "opened on paper": 0}
     for n in range(back, -1, -1):
         t = hour_ts - n * NX_H1
         for sym, stp, _q in ns4_hits(NXC, t, reg[-1 - n][2]):
@@ -16193,12 +16200,16 @@ def ns4_scan(hour_ts):
             if n or not on:
                 continue
             k["signal"] += 1
+            try:
+                k["opened live"] += 1 if ns4_live_open(sym, stp, t) == "opened" else 0
+            except Exception as ex:
+                print(f"[NS4 LIVE {sym}] {ex}")
             if PAPER_X["on"] and sym not in NS4["open"] and len(NS4["open"]) < NS4_CFG["cap"]:
                 k["opened on paper"] += ns4_open(sym, stp, t)
     NS4["cool"] = {a: b for a, b in NS4["cool"].items() if b > hour_ts - 48 * NX_H1}
     NS4["done"] = hour_ts
     why_funnel("NS4", hour_ts, [("BTC over its 30-day mean", int(bull)), ("first 4 days", int(on))] + list(k.items()),
-               f"BTC {px:.0f} vs mean {ma:.0f}, {'bull' if bull else 'bear'} for {age}h, 24h {b24 * 100:+.1f}%, paper only")
+               f"BTC {px:.0f} vs mean {ma:.0f}, {'bull' if bull else 'bear'} for {age}h, 24h {b24 * 100:+.1f}%")
     ns4_save()
 
 
@@ -16285,15 +16296,170 @@ def ns4_loop():
         with NS4_LOCK:
             NS4.update({k: b[k] for k in ("open", "closed", "cool", "start_ts", "done") if k in b})
     print(f"[NS4PAPER] loaded: open {len(NS4['open'])}, closed {len(NS4['closed'])}")
+    try:
+        print(f"[NX] live equity ${nx_cap():.2f}, margin in use ${nx_margin_used():.2f}, risk per trade: "
+              + ", ".join(f"{NX[x]['name']} ${nx_risk(NX[x]['risk'], NX[x].get('risk_pct')):.2f}" for x in ("n5", "n6b", "ns4")))
+    except Exception as ex:
+        print(f"[NX] equity: {ex}")
     while True:
         try:
             if "ns4_books" in _state_unread:
                 _book_reload("ns4_books", NS4, NS4_LOCK, "NS4PAPER")
+            ns4_btc_sync()
             if not api_backoff_active():
                 ns4_manage()
         except Exception as ex:
             print(f"[NS4PAPER LOOP] {ex}")
         time.sleep(60)
+
+
+# ---- 2026-12-25 NS3 + NS4 LIVE (Faisal: "na shob live hobe", more trades). $3 risk or 1.5% of live equity, like N5; $17 margin left for N3.
+# NS4: the coin short is a normal NX trade (stop and target on BingX). The BTC long is one shared BTC position without its own stop
+# (as in the spec); each trade remembers its part. Rules: both legs or none; when the coin leg ends, its BTC part is sold.
+NX["n6b"] = {"tag": "nx6b", "name": "N6B", "on": AUTO_RESUME_ON_START, "risk": 3.0, "risk_pct": 0.015, "reserve": 17.0, "lev": 10,
+             "max_concurrent": 10, "open": {}, "last_note": ""}
+NX["ns4"] = {"tag": "nxs4", "name": "NS4", "on": AUTO_RESUME_ON_START, "risk": 3.0, "risk_pct": 0.015, "reserve": 17.0, "lev": 10,
+             "max_concurrent": 8, "open": {}, "watch": {}, "last_note": ""}      # watch = BTC parts still to be sold
+NS4_BTC = "BTC-USDT"
+NS4_BTC_LEV = 4                 # isolated: liquidation about 24% under the entry
+NS4H_LOCK = _threading.RLock()
+
+
+def ns4_btc_held():
+    """BTC that open NS4 trades still need."""
+    return sum(float(t.get("btc_qty") or 0) for t in list(NX["ns4"]["open"].values()))
+
+
+_ns4_prev_margin_used = nx_margin_used
+
+
+def nx_margin_used():
+    m = _ns4_prev_margin_used()
+    for t in list(NX["ns4"]["open"].values()) + list(NX["ns4"]["watch"].values()):
+        m += float(t.get("btc_qty") or 0) * float(t.get("btc_entry") or 0) / NS4_BTC_LEV
+    return m
+
+
+_ns4_prev_all_open = all_open_symbols
+
+
+def all_open_symbols():
+    s_ = set(_ns4_prev_all_open())
+    if ns4_btc_held() > 0 or NX["ns4"]["watch"]:
+        s_.add(NS4_BTC)         # the BTC leg is ours: no orphan stop, no adoption by another engine
+    return s_
+
+
+def ns4_btc_sync():
+    """Sells BTC parts whose coin leg has ended. Never sells more than what is left over the parts still needed, so a lost
+    answer from BingX cannot make it sell twice."""
+    with NS4H_LOCK:
+        w = NX["ns4"]["watch"]
+        if not w:
+            return
+        pos = _positions_map()
+        if pos is None:
+            return
+        prec = symbol_precision.get(NS4_BTC, 4)
+        extra = pos.get((NS4_BTC, "LONG"), 0.0) - ns4_btc_held()
+        q = round(min(extra, sum(float(x["btc_qty"]) for x in w.values())), prec)
+        if q >= 10 ** -prec * 0.99:
+            oid = place_market_order(NS4_BTC, "SELL", q, "LONG")
+            if not oid or oid == "N/A":
+                for x in w.values():
+                    x["tries"] = x.get("tries", 0) + 1
+                if max(x["tries"] for x in w.values()) in (1, 10, 60):
+                    send_tg(f"⚠️ NS4: BTC hedge {q} could not be sold yet - the bot keeps trying every minute.")
+                nx_save()
+                return
+            print(f"[NS4] BTC hedge {q} sold")
+        NX["ns4"]["watch"] = {}
+        nx_save()
+
+
+def ns4_live_open(sym, stp, bar_ts):
+    e = NX["ns4"]
+    with NS4H_LOCK:
+        if not e["on"]:
+            return "off"
+        px, bx = get_current_price(sym), get_current_price(NS4_BTC)
+        if not px or not bx:
+            return "no price"
+        pos = _positions_map()
+        if pos is None:
+            return "positions unknown"
+        prec = symbol_precision.get(NS4_BTC, 4)
+        step = 10 ** -prec
+        other = [b for b in [N3["open"], N2Z["open"]] + [x["open"] for k_, x in NX.items() if k_ != "ns4"] if NS4_BTC in b]
+        left = sum(float(x["btc_qty"]) for x in e["watch"].values())
+        if other or NS4_BTC in NX["n5"]["pending"] or pos.get((NS4_BTC, "LONG"), 0) - ns4_btc_held() - left > step * 0.5:
+            globals()["why"]("NS4", sym, "signal not opened: a BTC long that is not ours is open")
+            return "btc busy"
+        usd = nx_risk(e["risk"], e["risk_pct"]) / stp
+        bq = round(usd / bx, prec)
+        if bq < max(step, float(symbol_min_qty.get(NS4_BTC, 0) or 0)) or abs(bq * bx / usd - 1) > 0.25:
+            globals()["why"]("NS4", sym, f"signal not opened: ${usd:.1f} is too small for the BTC hedge")
+            return "hedge too small"
+        need = usd / _nx_lev(e, sym, stp) + usd / NS4_BTC_LEV
+        room = nx_cap() - e["reserve"] - nx_margin_used()
+        avail = get_available_margin()
+        if need > room or (avail is not None and avail < need * 1.15):
+            globals()["why"]("NS4", sym, f"signal not opened: both legs need ${need:.1f} margin, room ${room:.1f}")
+            return "margin"
+        due = (bar_ts + NX_H1) / 1000.0 + NS4_CFG["hold_h"] * 3600
+        r = _np_orig_market_open(e, sym, "SHORT", px * (1 + stp), px * (1 - stp * NS4_CFG["tp"]), e["risk"], {"exit_due": due, "bar_ts": bar_ts})
+        if r != "opened":
+            return r
+        t = e["open"][sym]
+        bq = round(t["qty"] * t["entry"] / bx, prec)          # same dollars as the coin leg that really filled
+        set_leverage_api(NS4_BTC, NS4_BTC_LEV)
+        oid = place_market_order(NS4_BTC, "BUY", bq, "LONG") if bq >= step * 0.99 else None
+        if not oid or oid == "N/A":
+            # the answer may have been lost: count whatever BTC really arrived, so that it is sold again
+            time.sleep(2)
+            got = (_positions_map() or {}).get((NS4_BTC, "LONG"), 0) - ns4_btc_held() - left
+            if got > step * 0.5:
+                t.update({"btc_qty": round(got, prec), "btc_entry": bx})
+            send_tg(f"⚠️ NS4 {sym}: the BTC hedge was not accepted - the coin short is closed too (both legs or none).")
+            nx_finalize(e, sym, t, "hedge failed")
+            return "hedge failed"
+        t.update({"btc_qty": bq, "btc_entry": bx})
+        nx_save()
+        time.sleep(1)
+        t["btc_entry"] = get_fill_price(oid, NS4_BTC, 0.0) or bx
+        nx_save()
+        print(f"[NS4] HEDGE BTC LONG {bq} @ {t['btc_entry']} for {sym}")
+        send_tg(f"🔗 NS4 {sym}: hedge BTC LONG {bq} @ {t['btc_entry']:.0f} opened (${bq * bx:.1f}).")
+        return "opened"
+
+
+_ns4_prev_finalize = nx_finalize
+
+
+def nx_finalize(e, sym, t, reason, pos=None):
+    if e.get("name") != "NS4":
+        return _ns4_prev_finalize(e, sym, t, reason, pos)
+    with NS4H_LOCK:
+        _ns4_prev_finalize(e, sym, t, reason, pos)
+        if sym in e["open"] or not t.get("btc_qty"):
+            return
+        e["watch"][f"{sym}:{int(t['open_ts'])}"] = {"btc_qty": t["btc_qty"], "btc_entry": t.get("btc_entry") or 0, "ts": time.time()}
+        nx_save()
+        bx = get_current_price(NS4_BTC) or t.get("btc_entry") or 0
+        b = (bx - t["btc_entry"]) * t["btc_qty"] - 0.0011 * bx * t["btc_qty"] if t.get("btc_entry") else 0.0
+        with NX_LOCK:
+            for c in reversed(N_CLOSED):
+                if c.get("tag") == e["tag"] and c.get("symbol") == sym:
+                    c["pnl"] = round(c["pnl"] + b, 2)
+                    c["btc_pnl"] = round(b, 2)
+                    tot = c["pnl"]
+                    break
+            else:
+                tot = b
+            closed = N_CLOSED[-2000:]
+        state_put("n_closed", closed)
+        ns4_btc_sync()
+        send_tg(f"🔗 NS4 {sym}: BTC hedge {'+' if b >= 0 else '-'}${abs(b):.2f} | both legs together {'+' if tot >= 0 else '-'}${abs(tot):.2f}")
 
 
 _ns4_prev_ntest = nx_ntest_scan

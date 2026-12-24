@@ -187,3 +187,15 @@ Results files: chart-connector results branch `results/rb_*`.
 - Checked here: signal code equals vm/e4_sig.py on synthetic data (1,686 signals, 0 mismatches). The results above were not rerun by this tab.
 - Weak: R:R under 1:2, 3 trades a week, thin in 2026 on BingX, no trades in a bear market. BTC is under its mean now, so no trade is expected yet.
 - Next: the pre-live check (last 14 days give no trades: engine off), size on the live account, first paper trades.
+
+---
+
+# EXP012 (2026-12-25) - NS3 and NS4 LIVE (Faisal: all four live, the bot trades too little)
+
+- Live now: NS1 (N3), N2 (N5), NS3 (N6B), NS4. NS3 and NS4: $3 risk or 1.5% of live equity, $17 margin kept free for NS1.
+- NS3: same signal as paper; market short, stop and target on BingX, 7 days, cap 10.
+- NS4: coin short with stop and target on BingX + BTC long of the same dollars (4x isolated, no own stop, as in the spec). Both legs or none.
+  When the coin leg ends, its BTC part is sold within about a minute; a failed sale is retried every minute. Cap 8.
+- Tested on a simulated exchange: open, two at once, target hit, time exit, hedge refused, lost answer, no stop, small account, foreign BTC long, failed sale.
+- Went live WITHOUT the usual paper period: NS3 and NS4 had no paper trade yet, and both miss the 1:2 R:R bar (NS3 1:1-1.24, NS4 1.26).
+- Next: compare the first live trades of both with their paper books.

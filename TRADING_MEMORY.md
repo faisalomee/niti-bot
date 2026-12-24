@@ -95,3 +95,15 @@ Results files: chart-connector results branch `results/rb_*`.
   2022 +0.62 -> +0.75. Max drawdown lower in all 5.
 - Failed: 399 other exit / entry combinations: none better in all 5 sets. Upper-wick filter: fewer dollars.
 - Next: compare live and paper N3 on the hours the gate was closed.
+
+---
+
+# EXP006 (2026-12-24) - new ideas for the N1 / N2 / N6 / N7 slots (chart-connector vm/n_angle.py, n_edge.py, n7_live.py)
+
+- 28 new entry ideas, each vs a random coin in the same hour. Passed on 2020-24 and on unseen 2025-26 + BingX: N6 range breakdown.
+- N6B (paper): short the first 1h close under a 7-day box, BTC 30d < 0, big coins, stop and target one box height.
+  $10 risk $/wk: BingX 1y +3.2 (65%), 2025-26 +5.1 (55%), 2023-24 +2.8 (51%), 2020-21 +3.7 (62%), 2022 +9.9 (57%).
+- Old N6 paper stopped (48 closes, -$45.63).
+- Exact live N7: 67-70% win but avg win is 0.40-0.50 of avg loss: -0.015..-0.019R in 4 of 5 sets, +0.037R in 2023-24.
+- Failed: slow / 8h / weekly pump fades, extreme funding, small and repeat spikes (N1); flash crashes, 4h / 24h crashes, wicks,
+  7-day low sweeps (N2); washouts, uptrend dips, coin-only dips, new-leader pullbacks, volume breakouts (N7).

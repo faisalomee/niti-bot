@@ -107,3 +107,18 @@ Results files: chart-connector results branch `results/rb_*`.
 - Exact live N7: 67-70% win but avg win is 0.40-0.50 of avg loss: -0.015..-0.019R in 4 of 5 sets, +0.037R in 2023-24.
 - Failed: slow / 8h / weekly pump fades, extreme funding, small and repeat spikes (N1); flash crashes, 4h / 24h crashes, wicks,
   7-day low sweeps (N2); washouts, uptrend dips, coin-only dips, new-leader pullbacks, volume breakouts (N7).
+
+---
+
+# EXP007 (2026-12-24) - range breaks for the N1 / N2 / N7 slots (chart-connector vm/n_edge.py R_*, n_range_ok.py)
+
+- 9 new setups (3 short, 6 long), each vs a random coin in the same hour; long breaks also judged in bull tape only.
+- N1B (paper, $1.5 risk): 48 h box <= 6%, first 1h close under it, > 9% under EMA800; stop and target one box height, 168 h.
+  $10 risk: BingX 1y 22.1/wk 55% +$13.5/wk; 2025-26 18.0 57% +15.5; 2023-24 10.4 55% +4.5; 2020-21 2.0 67% +5.7; 2022 10.2 59% +14.6.
+- Worked: entry 1 h late still positive in all 5; side flip loses in all 5; top 3 coins 15-38% of profit; neighbours positive except
+  a few in 2023-24 (60h, 72h, 4%, 5% boxes about zero).
+- Weak: avg win / avg loss 0.90-0.92; 2023-24 is thin (0.2% extra slippage makes it zero); at $3 risk on $200 max drawdown $208.
+- 3-day box break short (72 h <= 20%, N5 gate, TP 1R): positive in all 5 (53-64% win) but only +0.01..+0.06R over a random coin. Not deployed.
+- Failed: crowded longs + 24h low break (N1); 7-day / 3-day low reclaim, retest of a 7-day breakout (N2); 7-day, 3-day and quiet-box
+  up breaks (N7). None held on unseen 2025-26 and BingX together, bull-only gates included.
+- Next: first N1B paper trades against the test; N2 and N7 still have no passing version.

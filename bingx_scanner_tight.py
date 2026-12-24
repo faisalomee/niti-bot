@@ -14709,7 +14709,7 @@ def np_summary():
     days = max(1e-9, (time.time() - NP["start_ts"]) / 86400.0)
     out = [f"N-PAPER ($200, full spec size) since {datetime.fromtimestamp(NP['start_ts'], timezone.utc).strftime('%m-%d %H:%M')} UTC "
            f"({days:.1f} days): equity ${np_equity():.2f}"]
-    for name in ("N1", "N2", "N3", "N5", "N6", "N6B", "N7"):
+    for name in ("N1", "N1B", "N2", "N3", "N5", "N6", "N6B", "N7"):
         if name in NP_STOPPED and not any(t["eng"] == name for t in NP["open"].values()):
             continue
         rows = [x for x in C if x["eng"] == name and (name != "N1" or x["open_ts"] >= NP_N1V3_TS)]
@@ -15622,6 +15622,53 @@ def n6b_scan(hour_ts):
     why_funnel("N6B", hour_ts, list(k.items()), f"BTC 30d {b30 * 100:+.1f}%")
 
 
+# ---- 2026-12-24 N1B = the new N1 idea, PAPER ONLY (no live order path) -----------------------------
+# SHORT when a coin that sat still for 2 days (high/low of the 48 bars before <= 6%) closes (1h) under that box for the first
+# time and is more than 9% under its 1h EMA800. Stop = one box height above, TP = one box height below, max 168 h,
+# one per coin, 8 h cooldown, cap 10, $1.5 risk (at $3 the $200 test account had drawdowns up to $208).
+# chart-connector vm/n_range_ok.py, $10 risk, trades/wk, win, $/wk: BingX live 1y 22.1 55% +13.5; Binance 2025-26 18.0 57% +15.5;
+# 2023-24 10.4 55% +4.5; 2020-21 2.0 67% +5.7; 2022 10.2 59% +14.6. Beats a random coin shorted in the same hours in all five.
+N1B = {"name": "N1B", "on": True, "risk": 1.5, "lev": 10, "max_concurrent": 10, "open": {}, "cool": {}}
+
+
+def n1b_signal(d, hour_ts):
+    """(box height, distance from EMA800) if the last closed 1h bar is a first close under a quiet 48 h box, else None."""
+    H, L, C, T = d["h"], d["l"], d["c"], d["t"]
+    i = len(C) - 1
+    if i < 330 or T[-1] != hour_ts or T[i - 49] != hour_ts - 49 * NX_H1 or not d["ema"]:
+        return None
+    lo, lo1, hi = min(L[i - 48:i]), min(L[i - 49:i - 1]), max(H[i - 48:i])
+    if lo <= 0 or not (C[i] < lo and C[i - 1] >= lo1) or hi / lo - 1 > 0.06 or sum(d["qv"][-24:]) < 1e6:
+        return None
+    return max(hi / lo - 1, 0.01), C[i] / d["ema"] - 1
+
+
+def n1b_scan(hour_ts):
+    k = dict.fromkeys(("coins", "quiet box broken down", "over 9% under EMA800", "opened on paper"), 0)
+    for sym, d in list(NXC.items()):
+        k["coins"] += 1
+        try:
+            s_ = n1b_signal(d, hour_ts)
+            if s_ is None or N1B["cool"].get(sym, 0) > hour_ts:
+                continue
+            k["quiet box broken down"] += 1
+            N1B["cool"][sym] = hour_ts + 8 * NX_H1
+            ht, ext = s_
+            if ext >= -0.09:
+                continue
+            k["over 9% under EMA800"] += 1
+            px = get_current_price(sym)
+            if not px:
+                continue
+            c = d["c"][-1]
+            before = sym in NP["open"]
+            _np_open_generic(N1B, sym, "SHORT", px, c * (1 + ht), c * (1 - ht), N1B["risk"], time.time() + 168 * 3600, "N1B paper only")
+            k["opened on paper"] += 1 if (sym in NP["open"] and not before) else 0
+        except Exception as ex:
+            print(f"[N1B SCAN {sym}] {ex}")
+    why_funnel("N1B", hour_ts, list(k.items()), "paper only")
+
+
 _n6b_prev_ntest = nx_ntest_scan
 
 
@@ -15633,6 +15680,10 @@ def nx_ntest_scan(hour_ts):
             n6b_scan(hour_ts)
         except Exception as ex:
             print(f"[N6B SCAN] {ex}")
+        try:
+            n1b_scan(hour_ts)
+        except Exception as ex:
+            print(f"[N1B SCAN] {ex}")
 
 
 _nv_prev_n5 = nx_n5_scan

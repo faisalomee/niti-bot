@@ -9268,6 +9268,10 @@ def _n_desc(tag, name, tf, bar_ms, vm, zf, trail, pp, W, H, liqbars, bb, risk, c
 
 N1_ENG = _n_desc("n1", "N1", "12h", 43200000, 1.5, 0.33, 2.0, 1.0, 10, 60, 2, True, 6.0, 6, 10)
 N_ENGINES = [N1_ENG]          # N2 is the separate daily extreme-mover engine below (tail X2)
+# 2026-12-25 (Faisal: "n1 n2 n7 bad, egula remove kore slot khali koro"): no new N1 / N2 / N7 trade, live or paper.
+# Trades already open keep their exchange stop and exit rules until they close. N3, N5 and N6B are untouched.
+N_REMOVED = {"N1", "N2", "N7"}
+print(f"[N] removed engines, slots empty: {sorted(N_REMOVED)}")
 N_CTRL = {"n1": AUTO_RESUME_ON_START, "n2": AUTO_RESUME_ON_START}
 N_CLOSED = []          # closed N trades (persisted), for the daily/weekly reports
 N2_UNIVERSE_N = int(os.environ.get("N2_UNIVERSE_TOP", 150))
@@ -9590,7 +9594,7 @@ def n_scan_loop():
                 if age_s > N_SCAN_GRACE_S:
                     eng["last_scan_bar"] = bar_ts      # too old (restart) - wait for the next candle
                     continue
-                if not N_CTRL.get(eng["tag"]):
+                if not N_CTRL.get(eng["tag"]) or str(eng["tag"]).upper() in N_REMOVED:
                     eng["last_scan_bar"] = bar_ts
                     continue
                 if eng["tf"] == "1d":
@@ -10780,6 +10784,9 @@ def n2z_manage():
 
 
 def n2z_scan(bar_ts):
+    if "N2" in N_REMOVED:
+        N2Z["last_note"] = "N2 removed 2026-12-25 - slot empty"
+        return True
     tick = _ticker_map()
     if not tick:
         return False
@@ -13274,6 +13281,8 @@ def nx_load():
 
 
 def _nx_msg_signal(e, sym, side, entry, sl, tp, why):
+    if e["name"] in N_REMOVED:
+        return
     globals()["why"](e["name"], sym, f"signal {side} not opened: {why}")
     send_tg(f"🔔 {e['name']} SIGNAL (not opened: {why})\n{sym} {side} ~{px_round(sym, entry) if entry else '?'}\n"
             f"SL {px_round(sym, sl) if sl else '?'}" + (f" | TP {px_round(sym, tp)}" if tp else ""))
@@ -13284,6 +13293,8 @@ def _nx_gate(e, sym, side, entry, sl, tp, need_margin):
     _ev = nx_event_pause()
     if _ev:
         return f"event pause: {_ev}"
+    if e["name"] in N_REMOVED:
+        return f"{e['name']} removed, slot empty"
     if e["name"] in NX_LIVE_PAUSED:
         return f"{e['name']} live paused, paper only ({NX_LIVE_PAUSED[e['name']]})"
     if not e["on"]:
@@ -14662,6 +14673,8 @@ def _nx_market_open(e, sym, side, sl, tp, risk, extra=None, tp_qty_frac=1.0):
     try:
         if res in ("no price", "bad stop") or not e.get("on"):
             return res
+        if e["name"] in N_REMOVED:
+            return res
         if e["name"] in NP_STOPPED:
             print(f"[NPAPER] {e['name']} {sym} {side} skipped: old {e['name']} paper stopped ({NP_STOPPED[e['name']]})")
             return res
@@ -14830,7 +14843,7 @@ def np_summary():
     out = [f"N-PAPER ($200, full spec size) since {datetime.fromtimestamp(NP['start_ts'], timezone.utc).strftime('%m-%d %H:%M')} UTC "
            f"({days:.1f} days): equity ${np_equity():.2f}"]
     for name in ("N1", "N2", "N3", "N5", "N6", "N6B", "N7"):
-        if name in NP_STOPPED and not any(t["eng"] == name for t in NP["open"].values()):
+        if (name in NP_STOPPED or name in N_REMOVED) and not any(t["eng"] == name for t in NP["open"].values()):
             continue
         rows = [x for x in C if x["eng"] == name and (name != "N1" or x["open_ts"] >= NP_N1V3_TS)]
         c0 = (PAPER_FIX or {}).get("carry", {}).get(name, [0, 0, 0.0])      # closed before the log window
@@ -14955,6 +14968,8 @@ def _np_e3():
 
 
 def _np_n2(sym, side, atr, bar_ts, live):
+    if "N2" in N_REMOVED:
+        return
     px = get_current_price(sym)
     if not px or atr <= 0:
         return

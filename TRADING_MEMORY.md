@@ -151,3 +151,12 @@ Results files: chart-connector results branch `results/rb_*`.
   Reason: a stop that small sits inside normal 15m noise and costs take about a quarter of R.
 - Best plain case: short the 7-day box break at once, 0.25 box stop, TP 2R: 51 / 42 / 43 / 43% win, realised 1:1.4-1.7. Under the bar.
 - Next: leave box breaks. Look at big one-hour spikes, where N3 clearly beats a random coin.
+
+---
+
+# EXP010 (2026-12-25) - N1, N2 and N7 removed, slots empty (Faisal)
+
+- No new N1 / N2 / N7 trade, live or paper (`N_REMOVED`). The open live and paper N7 JOE long runs to its own exit.
+- Why: no version of the three held on unseen data (EXP007, EXP009). Paper scores stay in the book: N2 2 closed +$4.47, N7 3 closed -$0.79 (to 12-24).
+- Running: live N3 (BTC gate) and N5 (v4, $3); paper N3, N5, N6B, NT. NVPAPER (N1v2, N6v3, N7v2, N5v2) belongs to the NSER tab and is unchanged.
+- Next: new setups for the empty slots, starting with one-hour spikes that N3 does not take.

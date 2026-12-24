@@ -199,3 +199,6 @@ Results files: chart-connector results branch `results/rb_*`.
 - Tested on a simulated exchange: open, two at once, target hit, time exit, hedge refused, lost answer, no stop, small account, foreign BTC long, failed sale.
 - Went live WITHOUT the usual paper period: NS3 and NS4 had no paper trade yet, and both miss the 1:2 R:R bar (NS3 1:1-1.24, NS4 1.26).
 - Next: compare the first live trades of both with their paper books.
+
+- 2026-12-25 (Faisal): N2, NS3 and NS4 are sized as on a $200 account = $3 risk a trade, while the balance is about $71 (he is adding money).
+  Margin checks still use the real balance, so fewer trades fit at once until the money arrives. NS1 stays at $30.

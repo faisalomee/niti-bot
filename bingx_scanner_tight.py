@@ -14287,6 +14287,11 @@ NX_RISK_PCT_GOOD = 0.15     # 2026-12-14 Faisal: "j strategy valo result dicche 
                             # (positive in the most bull+bear years, N3 best live/paper) risk 15% of equity, others 10%
 
 
+# 2026-12-25 (Faisal: "ami r o taka pathacchi, 200 hishab korei trade rakh"): N5, N6B and NS4 are sized as on a $200 account
+# ($3 a trade) even while the balance is lower. Margin checks still use the real balance.
+NX_SIZE_EQUITY = 200.0
+
+
 def nx_risk(base, pct=None):
     """2026-12-08: the account holds ~$16-33, but sizes were set for $200 ($10 risk = 30-60% of the
     account per stop). Every trade now risks at most 3% of live equity (base size stays the ceiling)."""
@@ -14296,6 +14301,8 @@ def nx_risk(base, pct=None):
         cap = None
     if not cap:
         return base
+    if pct:                                 # N5, N6B, NS4
+        cap = max(cap, NX_SIZE_EQUITY)
     return min(base, (pct or NX_RISK_PCT) * cap)
 
 

@@ -8873,24 +8873,41 @@ def _sb_headers():
             "Content-Type": "application/json"}
 
 
-def state_get(key, default=None):
+_STATE_GUARD = ("np_books", "nv_books")   # 2026-12-24: never overwrite these on Supabase before they were read once
+_state_unread = set()
+
+
+def state_get(key, default=None, tries=3):
+    """2026-12-24: retries a network failure (a timeout at start-up used to hand back an EMPTY book, which was then saved
+    over the real one)."""
     if SUPABASE_URL and SUPABASE_SERVICE_KEY and _state_info["ok"] is not False:
-        try:
-            r = requests.get(f"{SUPABASE_URL}/rest/v1/{STATE_TABLE}",
-                             params={"key": f"eq.{key}", "select": "value"},
-                             headers=_sb_headers(), timeout=15)
-            if r.status_code == 200:
-                _state_info["ok"] = True
-                rows = r.json()
-                if rows:
-                    return rows[0].get("value", default)
-                return default
-            _state_info["ok"] = False
-            _state_info["err"] = f"HTTP {r.status_code} {r.text[:120]}"
-            print(f"[STATE] Supabase table {STATE_TABLE} not usable: {_state_info['err']}")
-        except Exception as e:
-            _state_info["err"] = str(e)[:120]
-            print(f"[STATE GET {key}] {e}")
+        for n_ in range(tries):
+            try:
+                r = requests.get(f"{SUPABASE_URL}/rest/v1/{STATE_TABLE}",
+                                 params={"key": f"eq.{key}", "select": "value"},
+                                 headers=_sb_headers(), timeout=15)
+                if r.status_code == 200:
+                    _state_info["ok"] = True
+                    _state_unread.discard(key)
+                    rows = r.json()
+                    if rows:
+                        return rows[0].get("value", default)
+                    return default
+                if r.status_code >= 500 or r.status_code == 429:
+                    raise RuntimeError(f"HTTP {r.status_code} {r.text[:80]}")
+                _state_info["ok"] = False
+                _state_info["err"] = f"HTTP {r.status_code} {r.text[:120]}"
+                print(f"[STATE] Supabase table {STATE_TABLE} not usable: {_state_info['err']}")
+                break
+            except Exception as e:
+                _state_info["err"] = str(e)[:120]
+                print(f"[STATE GET {key}] try {n_ + 1}/{tries}: {e}")
+                if n_ + 1 < tries:
+                    time.sleep(3)
+        else:
+            if key in _STATE_GUARD:
+                _state_unread.add(key)
+                print(f"[STATE GET {key}] NOT READ - Supabase writes for it are held back until it is read")
     try:
         with open(_state_file(key)) as fh:
             return json.load(fh)
@@ -8904,6 +8921,8 @@ def state_put(key, value):
             json.dump(value, fh)
     except Exception as e:
         print(f"[STATE FILE {key}] {e}")
+    if key in _state_unread:
+        return False
     if SUPABASE_URL and SUPABASE_SERVICE_KEY and _state_info["ok"] is not False:
         try:
             h = _sb_headers()
@@ -14503,6 +14522,24 @@ def np_load():
         print(f"[NPAPER LOAD] {ex}")
 
 
+def _book_reload(key, B, lock, tag):
+    """Supabase was down at start-up: read the saved paper book now and merge what happened since."""
+    b = state_get(key, None, tries=1)
+    if key in _state_unread:
+        return
+    b = b or {}
+    with lock:
+        for k, v_ in list(B.items()):
+            old = b.get(k)
+            if k == "closed":
+                B[k] = list(old or []) + list(v_)
+            elif isinstance(v_, dict):
+                B[k] = {**v_, **dict(old or {})}
+            elif k == "start_ts" and old:
+                B[k] = old
+    print(f"[{tag}] saved book read late and merged: open {len(B['open'])}, closed {len(B['closed'])}")
+
+
 def _np_margin_used():
     tot = 0.0
     for t in list(NP["open"].values()):
@@ -14738,6 +14775,8 @@ def np_loop():
     np_load()
     while True:
         try:
+            if "np_books" in _state_unread:
+                _book_reload("np_books", NP, NP_LOCK, "NPAPER")
             if not api_backoff_active():
                 np_tick()
             d = datetime.now(timezone.utc).strftime("%Y%m%d")
@@ -15825,6 +15864,8 @@ def nv_loop():
     print("[NVPAPER] started: N1v2 / N6v3 / N7v2 paper only")
     while True:
         try:
+            if "nv_books" in _state_unread:
+                _book_reload("nv_books", NV, NV_LOCK, "NVPAPER")
             if not api_backoff_active():
                 nv_tick()
                 try:

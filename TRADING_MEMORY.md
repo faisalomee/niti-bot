@@ -160,3 +160,11 @@ Results files: chart-connector results branch `results/rb_*`.
 - Why: no version of the three held on unseen data (EXP007, EXP009). Paper scores stay in the book: N2 2 closed +$4.47, N7 3 closed -$0.79 (to 12-24).
 - Running: live N3 (BTC gate) and N5 (v4, $3); paper N3, N5, N6B, NT. NVPAPER (N1v2, N6v3, N7v2, N5v2) belongs to the NSER tab and is unchanged.
 - Next: new setups for the empty slots, starting with one-hour spikes that N3 does not take.
+
+---
+
+# NOTE (2026-12-25) - new engine names (Faisal)
+
+- Rule: NS = short only, NL = long only, plain N = both sides; numbered in a row.
+- NS1 = old N3 (live), N2 = old N5 (live), NS3 = old N6B (paper). N4 is on another account and tab, name unchanged.
+- Telegram shows the new names; commands /ns1_start, /ns1_stop, /n2_start, /n2_stop. Code keys, logs, books and older EXP entries keep the old names.

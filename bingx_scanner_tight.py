@@ -8788,8 +8788,21 @@ def _tg_chunks(text, limit=3900):
     return out
 
 
+# 2026-12-25 (Faisal): kept engines are renumbered; NS = short only, NL = long only, N = both sides.
+# Only what Telegram shows changes. Code keys, order tags, saved books, logs and the journal keep the old names,
+# so the history of every engine stays in one piece: NS1 = N3, N2 = N5, NS3 = N6B (paper).
+N_NEW_NAME = {"N3": "NS1", "N5": "N2", "N6B": "NS3", "N1": "old N1", "N2": "old N2",
+              "/n3": "/ns1", "/n5": "/n2"}
+_N_NAME_RE = __import__("re").compile(r"(?<![A-Za-z0-9_])(?:N6B|N1|N2|N3|N5)(?![A-Za-z0-9])|/n[35](?=_|\b)")
+
+
+def n_names(msg):
+    return _N_NAME_RE.sub(lambda m: N_NEW_NAME.get(m.group(0), m.group(0)), str(msg))
+
+
 def send_tg(msg, chat_id=None):
     ok = True
+    msg = n_names(msg)
     for ch in _tg_chunks(msg):
         ok = _tg_post(TG_TOKEN, chat_id or TG_CHAT_ID, ch) and ok
     return ok
@@ -11619,7 +11632,7 @@ def slotmap_status_text():
 
 def _n_cmd_start(_on):
     N_CTRL["n1"] = N_CTRL["n2"] = True
-    _on.append("N1 LIVE, N2 LIVE (Zone Sweep 15m)")
+    _on.append("N3 LIVE, N5 LIVE")
     _on.append("T-series = SIGNAL ONLY (paper)" if T_MODE_DEFAULT != "live" else "T-series LIVE")
     if FU_CTRL["on"]:
         _on.append("Follow Up alerts")
@@ -15153,6 +15166,22 @@ def _n_handle_cmd(text):
         return True
     return _np_prev_cmd(text)
 
+
+
+_nm_prev_cmd = _n_handle_cmd
+
+
+def _n_handle_cmd(text):
+    """New names typed in Telegram: /ns1... = old /n3..., /n2... = old /n5..."""
+    t = text.strip().lower()
+    if t in ("/n1_start", "/n1_stop", "/n7_start", "/n7_stop"):
+        send_tg(t[1:3].upper().replace("N1", "The old N-one") + " engine was removed on 2026-12-25; nothing to switch.")
+        return True
+    if t == "/ns1" or t.startswith("/ns1_"):
+        t = "/n3" + t[4:]
+    elif t == "/n2" or t.startswith("/n2_"):
+        t = "/n5" + t[3:]
+    return _nm_prev_cmd(t)
 
 
 # ============================================================================

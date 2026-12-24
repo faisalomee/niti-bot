@@ -139,3 +139,15 @@ Results files: chart-connector results branch `results/rb_*`.
 
 - Faisal: not good enough for paper either. R:R 1:0.9, about +0.06R a trade on BingX, first half of the year flat, +0.04R over a random coin.
 - Bar from now on for calling an engine fixed: win >= 50% AND realised R:R >= 1:2.
+
+---
+
+# EXP009 (2026-12-24) - small stops from 15m structure on box breaks (chart-connector vm/n_tight.py)
+
+- Bar: win >= 50% AND realised avg win / avg loss >= 2. Binance only, picked on 2020-24, shown on unseen 2025-26. BingX not run because nothing passed.
+- 3 boxes (48h, 72h, 160h) x 5 entries (at the break, limit at the level, 15m rejection, trap back inside the box, continuation), short and long.
+  64,286 configs. Passed: 0 of the 48 best shown (12 by win rate and 12 by R, each side) held on 2025-26.
+- Failed, main idea: 15m rejection at the broken level. Stop median 0.8%; at 2R 35-38% win and -0.15..-0.27R in all 4 sets (short), 31-34% (long).
+  Reason: a stop that small sits inside normal 15m noise and costs take about a quarter of R.
+- Best plain case: short the 7-day box break at once, 0.25 box stop, TP 2R: 51 / 42 / 43 / 43% win, realised 1:1.4-1.7. Under the bar.
+- Next: leave box breaks. Look at big one-hour spikes, where N3 clearly beats a random coin.

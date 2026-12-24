@@ -8878,7 +8878,7 @@ _state_unread = set()
 _state_dirty = set()        # saves Supabase did not take; state_retry_loop sends the latest copy again
 
 
-def state_get(key, default=None, tries=3):
+def state_get(key, default=None, tries=8):
     """2026-12-24: retries a network failure (a timeout at start-up used to hand back an EMPTY book, which was then saved
     over the real one)."""
     if SUPABASE_URL and SUPABASE_SERVICE_KEY and _state_info["ok"] is not False:
@@ -14829,7 +14829,7 @@ def np_summary():
     days = max(1e-9, (time.time() - NP["start_ts"]) / 86400.0)
     out = [f"N-PAPER ($200, full spec size) since {datetime.fromtimestamp(NP['start_ts'], timezone.utc).strftime('%m-%d %H:%M')} UTC "
            f"({days:.1f} days): equity ${np_equity():.2f}"]
-    for name in ("N1", "N1B", "N2", "N3", "N5", "N6", "N6B", "N7"):
+    for name in ("N1", "N2", "N3", "N5", "N6", "N6B", "N7"):
         if name in NP_STOPPED and not any(t["eng"] == name for t in NP["open"].values()):
             continue
         rows = [x for x in C if x["eng"] == name and (name != "N1" or x["open_ts"] >= NP_N1V3_TS)]
@@ -15747,12 +15747,13 @@ def n6b_scan(hour_ts):
 
 
 # ---- 2026-12-24 N1B = the new N1 idea, PAPER ONLY (no live order path) -----------------------------
+# REMOVED FROM PAPER the same day (Faisal): R:R 1:0.9 is under his 1:2 bar. Never scanned; kept only as a record.
 # SHORT when a coin that sat still for 2 days (high/low of the 48 bars before <= 6%) closes (1h) under that box for the first
 # time and is more than 9% under its 1h EMA800. Stop = one box height above, TP = one box height below, max 168 h,
 # one per coin, 8 h cooldown, cap 10, $1.5 risk (at $3 the $200 test account had drawdowns up to $208).
 # chart-connector vm/n_range_ok.py, $10 risk, trades/wk, win, $/wk: BingX live 1y 22.1 55% +13.5; Binance 2025-26 18.0 57% +15.5;
 # 2023-24 10.4 55% +4.5; 2020-21 2.0 67% +5.7; 2022 10.2 59% +14.6. Beats a random coin shorted in the same hours in all five.
-N1B = {"name": "N1B", "on": True, "risk": 1.5, "lev": 10, "max_concurrent": 10, "open": {}, "cool": {}}
+N1B = {"name": "N1B", "on": False, "risk": 1.5, "lev": 10, "max_concurrent": 10, "open": {}, "cool": {}}
 
 
 def n1b_signal(d, hour_ts):
@@ -15804,10 +15805,6 @@ def nx_ntest_scan(hour_ts):
             n6b_scan(hour_ts)
         except Exception as ex:
             print(f"[N6B SCAN] {ex}")
-        try:
-            n1b_scan(hour_ts)
-        except Exception as ex:
-            print(f"[N1B SCAN] {ex}")
 
 
 _nv_prev_n5 = nx_n5_scan

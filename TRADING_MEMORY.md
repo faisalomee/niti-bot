@@ -132,3 +132,10 @@ Results files: chart-connector results branch `results/rb_*`.
 - Not recoverable: entry / exit of the 60 older trades, NVPAPER cooldowns and its exact start time (4 closed trades and 7 waiting limits are back).
 - Fix: reads retry, an unread paper book is never saved, failed saves are sent again every 45 s.
 - Live N7 JOE long lost its N7 book entry in the same outage (stop stayed on BingX); put back so the +5% / 1.5% trail works.
+
+---
+
+# EXP008 (2026-12-24) - N1B taken off paper
+
+- Faisal: not good enough for paper either. R:R 1:0.9, about +0.06R a trade on BingX, first half of the year flat, +0.04R over a random coin.
+- Bar from now on for calling an engine fixed: win >= 50% AND realised R:R >= 1:2.

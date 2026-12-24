@@ -176,3 +176,14 @@ Results files: chart-connector results branch `results/rb_*`.
 - Telegram /stop switches off every engine in this bot (live, all paper books, alerts); /start switches all of them on.
 - The choice is saved (state key "switches") and kept after a restart or deploy. Before, every restart switched everything back on.
 - Open trades are not closed by /stop: stop, target and time exit keep working. N4 on the VM is a separate bot and is not covered.
+
+---
+
+# EXP011 (2026-12-25) - NS4 added, PAPER only (from the GAP tab, their S2)
+
+- Rule: only in the first 96 hours after BTC 1h closes above its 720h mean. BTC 24h > +2%, coin 24h < -2%, weakest 5% of liquid coins, under its 168h mean,
+  7-day volume > $2M a day: short the coin and long the same dollars of BTC. Stop 5 x ATR24 (3-25%), TP 2 x stop, 168 h, cap 8. $3 risk, own paper book (`ns4_books`).
+- GAP results at $3 risk, per calendar week, costs in: BingX 2025-26 3.0 trades, 56% win, R:R 1.26, +$2.19, max DD $35; Binance 2020-26 2.1 trades, 57%, 1.35, +$1.90, max DD $69.
+- Checked here: signal code equals vm/e4_sig.py on synthetic data (1,686 signals, 0 mismatches). The results above were not rerun by this tab.
+- Weak: R:R under 1:2, 3 trades a week, thin in 2026 on BingX, no trades in a bear market. BTC is under its mean now, so no trade is expected yet.
+- Next: the pre-live check (last 14 days give no trades: engine off), size on the live account, first paper trades.

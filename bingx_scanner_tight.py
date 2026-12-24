@@ -8974,7 +8974,7 @@ def _sb_headers():
             "Content-Type": "application/json"}
 
 
-_STATE_GUARD = ("np_books", "nv_books", "switches")   # 2026-12-24: never overwrite these on Supabase before they were read once
+_STATE_GUARD = ("np_books", "nv_books", "switches", "ns4_books")   # 2026-12-24: never overwrite these on Supabase before they were read once
 _state_unread = set()
 _state_dirty = set()        # saves Supabase did not take; state_retry_loop sends the latest copy again
 
@@ -16105,6 +16105,216 @@ def nv_loop():
         time.sleep(60)
 
 
+# ============================================================================
+# 2026-12-25  NS4 = hedged weak-coin short at the start of a BTC bull. PAPER ONLY: there is no live order path here.
+# Handed over by the GAP tab (n4paper/AGENT_SYNC.md 12-24 14:50 UTC); exact signal = chart-connector vm/e4_sig.py key "S2". Do not tune.
+# ON only in the first 96 closed 1h bars after BTC closes above the mean of its last 720 closes. Then, with BTC 24h > +2%:
+# SHORT a coin with 24h < -2%, in the weakest 5% of the liquid coins (7-day volume > $2M a day) and under its 168h mean,
+# and LONG the same dollars of BTC. Stop 5 x ATR24 (3..25%) on the coin, TP 2 x the stop, 168 h, cap 8, 24 h cooldown per coin.
+# GAP numbers at $3 risk per calendar week, costs and funding in: BingX 2025-26 3.0 trades 56% win R:R 1.26 +$2.19;
+# Binance 2020-26 2.1 trades 57% win R:R 1.35 +$1.90. No trades in a bear market.
+import bisect as _bisect
+
+NS4 = {"open": {}, "closed": [], "cool": {}, "start_ts": time.time(), "done": 0}
+NS4_CFG = {"risk": 3.0, "cap": 8, "mult": 5.0, "tp": 2.0, "hold_h": 168, "fee": 0.0010, "slip": 0.0005, "stop_slip": 0.0030}
+NS4_LOCK = _threading.RLock()
+NS4_REG = {"bull": None, "age": 0, "btc": 0.0, "ma": 0.0}
+
+
+def ns4_regime(c):
+    """c = closed BTC 1h closes, oldest first -> [(bull, bars since the flip, 24h return, close, 720h mean)] for each bar from the
+    720th on. The bars since a flip that is older than the data count from the first bar with a mean, as in e4_sig."""
+    out, tot, age, prev = [], 0.0, 0, None
+    for i, x in enumerate(c):
+        tot += x
+        if i >= 720:
+            tot -= c[i - 720]
+        if i < 719:
+            continue
+        ma = tot / 720.0
+        bull = x > ma
+        age = 0 if prev is None or bull != prev else age + 1
+        prev = bull
+        out.append((bull, age, x / c[i - 24] - 1, x, ma))
+    return out
+
+
+def ns4_hits(cache, bar_ts, btc24):
+    """Coins with the NS4 signal on the closed bar bar_ts, highest 7-day volume first: [(sym, stop %, 7d volume)]."""
+    liq = []
+    for sym, d in cache.items():
+        if sym == "BTC-USDT" or not d["t"]:
+            continue
+        i = len(d["t"]) - 1 - int((d["t"][-1] - bar_ts) // NX_H1)
+        if i < 168 or i >= len(d["t"]) or d["t"][i] != bar_ts or d["t"][i - 24] != bar_ts - 24 * NX_H1:
+            continue
+        q7 = sum(d["qv"][i - 167:i + 1]) / 168.0 * 24
+        if q7 > 2e6:
+            liq.append((d["c"][i] / d["c"][i - 24] - 1, sym, i, q7))
+    if btc24 <= 0.02 or not liq:
+        return []
+    vals = sorted(x[0] for x in liq)
+    out = []
+    for r24, sym, i, q7 in liq:
+        rank = (_bisect.bisect_left(vals, r24) + 1 + _bisect.bisect_right(vals, r24)) / 2.0 / len(vals)
+        d = cache[sym]
+        c = d["c"]
+        if not (r24 < -0.02 and rank < 0.05 and c[i] < sum(c[i - 167:i + 1]) / 168.0):
+            continue
+        tr = [max(d["h"][k] - d["l"][k], abs(d["h"][k] - c[k - 1]), abs(d["l"][k] - c[k - 1])) for k in range(i - 23, i + 1)]
+        out.append((sym, min(max(sum(tr) / 24.0 / c[i] * NS4_CFG["mult"], 0.03), 0.25), q7))
+    return sorted(out, key=lambda x: -x[2])
+
+
+def ns4_save():
+    with NS4_LOCK:
+        st = json.loads(json.dumps({k: NS4[k] for k in ("open", "closed", "cool", "start_ts", "done")}))
+    state_put("ns4_books", st)
+
+
+def ns4_scan(hour_ts):
+    bars = [x for x in _nx_bars("BTC-USDT", "1h", 1000, NX_H1) if x[0] <= hour_ts]
+    if len(bars) < 830 or bars[-1][0] != hour_ts or bars[0][0] != hour_ts - (len(bars) - 1) * NX_H1:
+        print(f"[NS4] BTC 1h bars not complete ({len(bars)}) - no scan this hour")
+        return
+    reg = ns4_regime([x[4] for x in bars])
+    bull, age, b24, px, ma = reg[-1]
+    NS4_REG.update(bull=bull, age=age, btc=px, ma=ma)
+    on = bull and age < 96
+    # signals while the regime is off also start the 24 h cooldown; after a gap the last 72 bars are read again
+    back = 72 if NS4["done"] < hour_ts - NX_H1 else 0
+    k = {"signal": 0, "opened on paper": 0}
+    for n in range(back, -1, -1):
+        t = hour_ts - n * NX_H1
+        for sym, stp, _q in ns4_hits(NXC, t, reg[-1 - n][2]):
+            if t - NS4["cool"].get(sym, 0) < 24 * NX_H1:
+                continue
+            NS4["cool"][sym] = t
+            if n or not on:
+                continue
+            k["signal"] += 1
+            if PAPER_X["on"] and sym not in NS4["open"] and len(NS4["open"]) < NS4_CFG["cap"]:
+                k["opened on paper"] += ns4_open(sym, stp, t)
+    NS4["cool"] = {a: b for a, b in NS4["cool"].items() if b > hour_ts - 48 * NX_H1}
+    NS4["done"] = hour_ts
+    why_funnel("NS4", hour_ts, [("BTC over its 30-day mean", int(bull)), ("first 4 days", int(on))] + list(k.items()),
+               f"BTC {px:.0f} vs mean {ma:.0f}, {'bull' if bull else 'bear'} for {age}h, 24h {b24 * 100:+.1f}%, paper only")
+    ns4_save()
+
+
+def ns4_open(sym, stp, bar_ts):
+    px, bx = get_current_price(sym), get_current_price("BTC-USDT")
+    if not px or not bx:
+        return 0
+    e, b = px * (1 - NS4_CFG["slip"]), bx * (1 + NS4_CFG["slip"])
+    now = time.time()
+    with NS4_LOCK:
+        NS4["open"][sym] = {"sym": sym, "side": "SHORT", "entry": e, "btc": b, "stop_pct": stp, "sl": e * (1 + stp),
+                            "tp": e * (1 - stp * NS4_CFG["tp"]), "usd": NS4_CFG["risk"] / stp, "risk": NS4_CFG["risk"],
+                            "open_ts": now, "chk": now, "exit_due": (bar_ts + NX_H1) / 1000.0 + NS4_CFG["hold_h"] * 3600}
+    t = NS4["open"][sym]
+    m = f"NS4 (paper) SHORT {sym} @ {e:.6g} + LONG BTC @ {b:.0f}, ${t['usd']:.1f} each, stop {stp * 100:.1f}%, TP {stp * 200:.1f}%"
+    print("[NS4PAPER] OPEN " + m)
+    send_paper(m)
+    return 1
+
+
+def _ns4_funding(sym, a, b):
+    try:
+        r = requests.get(BASE_URL + "/openApi/swap/v2/quote/fundingRate", params={"symbol": sym, "limit": 200}, timeout=10).json()
+        return sum(float(x["fundingRate"]) for x in (r.get("data") or []) if a * 1000 < int(x["fundingTime"]) <= b * 1000)
+    except Exception as ex:
+        print(f"[NS4PAPER] funding {sym}: {ex}")
+        return 0.0
+
+
+def ns4_result(t, px, bx, f_coin, f_btc):
+    """Net return of both legs on the coin notional: short coin + long BTC, fees and funding in."""
+    return -(px / t["entry"] - 1) + (bx / t["btc"] - 1) - 2 * NS4_CFG["fee"] + f_coin - f_btc
+
+
+def ns4_close(sym, t, px, why_):
+    bx = (get_current_price("BTC-USDT") or 0) * (1 - NS4_CFG["slip"])
+    if not bx:
+        return
+    now = time.time()
+    r = ns4_result(t, px, bx, _ns4_funding(sym, t["open_ts"], now), _ns4_funding("BTC-USDT", t["open_ts"], now))
+    pnl = r * t["usd"]
+    with NS4_LOCK:
+        NS4["open"].pop(sym, None)
+        NS4["closed"].append({"eng": "NS4", "sym": sym, "side": "SHORT", "entry": t["entry"], "exit": px, "btc_entry": t["btc"], "btc_exit": bx,
+                              "why": why_, "pnl": round(pnl, 3), "r": round(pnl / t["risk"], 3), "open_ts": t["open_ts"], "close_ts": now})
+    m = f"NS4 (paper) CLOSE {sym} {why_}: {'+' if pnl >= 0 else '-'}${abs(pnl):.2f} ({pnl / t['risk']:+.2f}R, BTC leg included)"
+    print("[NS4PAPER] " + m)
+    send_paper(m)
+    ns4_save()
+
+
+def ns4_manage():
+    for sym, t in list(NS4["open"].items()):
+        try:
+            lo, hi, last = _np_range(sym, t.get("chk", t["open_ts"]), t["open_ts"])
+            if last is None or lo is None:
+                continue
+            t["chk"] = time.time()
+            if hi >= t["sl"]:
+                ns4_close(sym, t, t["sl"] * (1 + NS4_CFG["stop_slip"]), "stop")
+            elif lo <= t["tp"]:
+                ns4_close(sym, t, t["tp"], "tp")
+            elif time.time() >= t["exit_due"]:
+                ns4_close(sym, t, last * (1 + NS4_CFG["slip"]), "time")
+        except Exception as ex:
+            print(f"[NS4PAPER {sym}] {ex}")
+
+
+def ns4_line():
+    C = NS4["closed"]
+    st = "waiting for a new BTC bull start" if not (NS4_REG["bull"] and NS4_REG["age"] < 96) else "ON"
+    if NS4_REG["bull"] is None:
+        st = "no scan yet"
+    if not C:
+        return f"  NS4: 0 closed | open {len(NS4['open'])} | {st}"
+    w, p_ = sum(1 for x in C if x["pnl"] > 0), sum(x["pnl"] for x in C)
+    return f"  NS4: {len(C)} closed | win {100.0 * w / len(C):.0f}% | {'+' if p_ >= 0 else '-'}${abs(p_):.2f} | open {len(NS4['open'])} | {st} (own book, $3 risk)"
+
+
+def ns4_loop():
+    time.sleep(75)
+    b = state_get("ns4_books", None)
+    if b:
+        with NS4_LOCK:
+            NS4.update({k: b[k] for k in ("open", "closed", "cool", "start_ts", "done") if k in b})
+    print(f"[NS4PAPER] loaded: open {len(NS4['open'])}, closed {len(NS4['closed'])}")
+    while True:
+        try:
+            if "ns4_books" in _state_unread:
+                _book_reload("ns4_books", NS4, NS4_LOCK, "NS4PAPER")
+            if not api_backoff_active():
+                ns4_manage()
+        except Exception as ex:
+            print(f"[NS4PAPER LOOP] {ex}")
+        time.sleep(60)
+
+
+_ns4_prev_ntest = nx_ntest_scan
+
+
+def nx_ntest_scan(hour_ts):
+    out = _ns4_prev_ntest(hour_ts)
+    try:
+        ns4_scan(hour_ts)
+    except Exception as ex:
+        print(f"[NS4 SCAN] {ex}")
+    return out
+
+
+_ns4_prev_np_summary = np_summary
+
+
+def np_summary():
+    return _ns4_prev_np_summary() + "\n" + ns4_line()
+
+
 if __name__ == "__main__":
     try:
         _signal.signal(_signal.SIGTERM, _on_sigterm)
@@ -16209,6 +16419,7 @@ if __name__ == "__main__":
     Thread(target=nx_loop,                  daemon=True).start()   # 2026-12-06 N1 (new), N5, N6, N7 + breadth
     Thread(target=paper_loop,               daemon=True).start()   # T-series paper fills / exits
     Thread(target=state_retry_loop,         daemon=True).start()   # 2026-12-24 failed state saves are sent again
+    Thread(target=ns4_loop,                 daemon=True).start()   # 2026-12-25 NS4 hedged weak-coin short, paper only
     Thread(target=np_loop,                  daemon=True).start()   # 2026-12-09 N-set $200 paper account
     Thread(target=nv_loop,                  daemon=True).start()   # 2026-12-20 N1v2 / N6v3 / N7v2 paper only
     Thread(target=fu_loop,                  daemon=True).start()   # Follow Up break alerts

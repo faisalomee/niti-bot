@@ -2364,6 +2364,88 @@ def _regime_line():
     return f"Regime: BTC 4d {b*100:+.1f}% -> {who}"
 
 
+# ---- 2026-12-25 (Faisal): /stop = everything off, /start = everything on, and it survives a restart -----------------
+# Before: /stop left N6B, NT and the NVPAPER book running, and every restart switched all engines back on by itself.
+# Open trades are never closed by /stop; stops, targets and time exits keep working.
+PAPER_X = {"on": True}          # paper-only engines without their own switch
+_SW_NAMES = ("rev_auto_enabled", "rev2_auto_enabled", "rev3_auto_enabled", "rev4_auto_enabled", "rev5_auto_enabled",
+             "rev6_auto_enabled", "rev7l_auto_enabled", "rev7s_auto_enabled", "rev3l_auto_enabled", "rev4l_auto_enabled",
+             "rev5l_auto_enabled", "rev6l_auto_enabled", "t3_scalp_auto_enabled", "l_auto_enabled", "l2_auto_enabled",
+             "smcs_auto_enabled", "ema_alert_auto")
+_SW = {"saved": None, "seen": None, "boot": None}
+
+
+def switch_snapshot():
+    g = globals()
+    d = {k: bool(g.get(k)) for k in _SW_NAMES}
+    d.update({"n3": bool(N3["on"]), "paper_x": bool(PAPER_X["on"]), "fu": bool(FU_CTRL["on"])})
+    d.update({"nx_" + k: bool(e["on"]) for k, e in NX.items()})
+    return d
+
+
+def switch_save():
+    d = switch_snapshot()
+    _state_unread.discard("switches")
+    _SW["saved"] = _SW["seen"] = d
+    state_put("switches", d)
+
+
+def switch_apply(d):
+    """Only switches OFF what was off before the restart; it never turns anything on."""
+    off = [k for k, v_ in (d or {}).items() if v_ is False]
+    g = globals()
+    for k in off:
+        if k in _SW_NAMES:
+            g[k] = False
+        elif k == "n3":
+            N3["on"] = False
+        elif k == "paper_x":
+            PAPER_X["on"] = False
+        elif k == "fu":
+            FU_CTRL["on"] = False
+        elif k.startswith("nx_") and k[3:] in NX:
+            NX[k[3:]]["on"] = False
+    return off
+
+
+def _switch_boot(tries):
+    d = state_get("switches", None, tries=tries)
+    if "switches" in _state_unread:
+        return False
+    switch_apply(d)
+    _SW["saved"] = _SW["seen"] = switch_snapshot()
+    n3on, n5on = N3["on"], NX["n5"]["on"]
+    print(f"[SWITCH] restored after restart: N3 {'ON' if n3on else 'OFF'}, N5 {'ON' if n5on else 'OFF'}, "
+          f"other paper {'ON' if PAPER_X['on'] else 'OFF'}")
+    if d and not n3on and not n5on:
+        send_tg("Bot restarted. Engines are still OFF, as you left them. Send /start to switch them on.")
+    return True
+
+
+def switch_boot():
+    _SW["boot"] = switch_snapshot()
+    _switch_boot(8)
+
+
+def switch_loop():
+    """Saves single-engine switches too (/ns1_stop, /t1_stop ...), after they stayed the same for two looks."""
+    while True:
+        time.sleep(20)
+        try:
+            d = switch_snapshot()
+            if "switches" in _state_unread:
+                if d != _SW["boot"]:
+                    switch_save()           # Faisal used a switch before the saved ones could be read: his choice counts
+                else:
+                    _switch_boot(1)
+                continue
+            if d != _SW["saved"] and d == _SW["seen"]:
+                switch_save()
+            _SW["seen"] = d
+        except Exception as ex:
+            print(f"[SWITCH] {ex}")
+
+
 def handle_telegram_commands():
     global t3_auto_trade_enabled, t2_auto_trade_enabled, t3_scalp_auto_enabled, rev_auto_enabled, rev2_auto_enabled, rev4_auto_enabled, rev5_auto_enabled, rev6_auto_enabled, rev3_auto_enabled, rev7l_auto_enabled, rev7s_auto_enabled, l_auto_enabled, l2_auto_enabled, smcs_auto_enabled, ema_alert_auto
     global rev3l_auto_enabled, rev4l_auto_enabled, rev5l_auto_enabled, rev6l_auto_enabled
@@ -2427,6 +2509,9 @@ def handle_telegram_commands():
                     l_auto_enabled = l2_auto_enabled = smcs_auto_enabled = True
                     _on.append("signals L1/L2/SMC-S")
                     _n_cmd_start(_on)
+                    PAPER_X["on"] = FU_CTRL["on"] = True
+                    ema_alert_auto = True
+                    switch_save()
                     _m = "ALL ENGINES ON: " + (", ".join(_on) if _on else "none")
                     if _off:
                         _m += "\nSkipped (disabled at build level): " + ", ".join(_off)
@@ -2444,9 +2529,12 @@ def handle_telegram_commands():
                     rev3l_auto_enabled = rev4l_auto_enabled = False
                     rev5l_auto_enabled = rev6l_auto_enabled = False
                     l_auto_enabled = l2_auto_enabled = smcs_auto_enabled = False
-                    send_tg("ALL ENGINES OFF: N1, N2 (live) + every T engine (paper).\n"
-                            "Open positions are NOT closed - they keep being tracked "
-                            "and will exit on their own SL / TP / time-stop.")
+                    PAPER_X["on"] = FU_CTRL["on"] = False
+                    ema_alert_auto = False
+                    switch_save()
+                    send_tg("ALL OFF: N3, N5 (live), every paper engine and the alerts. It stays off after a restart too.\n"
+                            "Open positions are NOT closed - they keep their stop, target and time exit.\n"
+                            "Send /start to switch everything on again.")
                 # ---- Tight 2 Trapped-Block Fade: /t2_start /t2_stop ----
                 elif text == "/t2_start":
                     if not REV2_ENGINE_ENABLED:
@@ -8886,7 +8974,7 @@ def _sb_headers():
             "Content-Type": "application/json"}
 
 
-_STATE_GUARD = ("np_books", "nv_books")   # 2026-12-24: never overwrite these on Supabase before they were read once
+_STATE_GUARD = ("np_books", "nv_books", "switches")   # 2026-12-24: never overwrite these on Supabase before they were read once
 _state_unread = set()
 _state_dirty = set()        # saves Supabase did not take; state_retry_loop sends the latest copy again
 
@@ -11632,7 +11720,6 @@ def slotmap_status_text():
 
 def _n_cmd_start(_on):
     N_CTRL["n1"] = N_CTRL["n2"] = True
-    _on.append("N3 LIVE, N5 LIVE")
     _on.append("T-series = SIGNAL ONLY (paper)" if T_MODE_DEFAULT != "live" else "T-series LIVE")
     if FU_CTRL["on"]:
         _on.append("Follow Up alerts")
@@ -12374,7 +12461,7 @@ def _n_cmd_start(_on):
     _orig_n_cmd_start(_on)
     N3["on"] = True
     n3_save()
-    _on.append("N3 LIVE (thin-coin spike short, 1h)")
+    _on.append("N3 LIVE")
 
 
 _orig_n_cmd_stop = _n_cmd_stop
@@ -14386,7 +14473,7 @@ def _n_cmd_start(_on):
     for e in NX.values():
         e["on"] = True
     nx_save()
-    _on.append("N1/N5/N6/N7 LIVE (December set)")
+    _on.append("N5 LIVE, N6B and the other paper engines")
 
 
 _origx_n_cmd_stop = _n_cmd_stop
@@ -14910,6 +14997,8 @@ _NP_CAPACITY_WORDS = ("margin", "cap full", "already", "busy", "coin already use
 
 
 def _np_open_generic(e, sym, side, px, sl, tp, risk, exit_due, live):
+    if not PAPER_X["on"]:
+        return
     try:
         with NP_LOCK:
             a, why_ = _np_admit(e, sym, side, px, sl, risk)
@@ -15297,6 +15386,8 @@ def _nv_busy(sym):
 
 
 def _nv_open(eng, leg, sym, side, entry, sl, tp, hold_h, extra=None, live="NV paper only"):
+    if not PAPER_X["on"]:
+        return False
     R = abs(entry - sl)
     if R <= 0 or not entry:
         return False
@@ -15713,6 +15804,8 @@ def nv_n2s_tick():
 
 
 def nv_scan(hour_ts):
+    if not PAPER_X["on"]:
+        return
     b30, b24 = _nv_btc(hour_ts)
     for fn, args in ((nv_n1_scan, (hour_ts, b30)), (nv_n6_scan, (hour_ts, b30, b24)), (nv_n7_scan, (hour_ts, b30)),
                      (nv_n2s_scan, (hour_ts, b30))):
@@ -15902,6 +15995,9 @@ def nv_tick():
                     NV["pending"].pop(sym, None)
                 print(f"[NVPAPER] {p.get('eng', 'N1v2')} {sym} limit expired unfilled")
                 continue
+            if not PAPER_X["on"]:
+                p["chk"] = now
+                continue
             if p.get("eng") == "N5v2" and not n5_switch_on(NXB.get("value")):
                 p["chk"] = now                      # like live N5: the limit only rests while Fear & Greed > 22
                 continue
@@ -16044,6 +16140,10 @@ if __name__ == "__main__":
         paper_load()
     except Exception as e:
         print(f"[STARTUP PAPER LOAD] {e}")
+    try:
+        switch_boot()                   # 2026-12-25: /stop survives a restart
+    except Exception as e:
+        print(f"[SWITCH BOOT] {e}")
     _threading.Thread(target=startup_channels_report, daemon=True).start()
     _threading.Thread(target=slotmap_startup_report, daemon=True).start()
     _threading.Thread(target=breadth_refresh_loop, daemon=True).start()   # 2026-10-07 long-gate deadlock fix
@@ -16080,6 +16180,7 @@ if __name__ == "__main__":
 
     Thread(target=rev2_loop,                daemon=True).start()
     Thread(target=trailing_loop,            daemon=True).start()   # also runs the daily/weekly reports
+    Thread(target=switch_loop,              daemon=True).start()
     Thread(target=handle_telegram_commands, daemon=True).start()
     Thread(target=oi_collector_loop,        daemon=True).start()
     Thread(target=t3_scalp_loop,            daemon=True).start()

@@ -168,3 +168,11 @@ Results files: chart-connector results branch `results/rb_*`.
 - Rule: NS = short only, NL = long only, plain N = both sides; numbered in a row.
 - NS1 = old N3 (live), N2 = old N5 (live), NS3 = old N6B (paper). N4 is on another account and tab, name unchanged.
 - Telegram shows the new names; commands /ns1_start, /ns1_stop, /n2_start, /n2_stop. Code keys, logs, books and older EXP entries keep the old names.
+
+---
+
+# NOTE (2026-12-25) - /stop and /start (Faisal)
+
+- Telegram /stop switches off every engine in this bot (live, all paper books, alerts); /start switches all of them on.
+- The choice is saved (state key "switches") and kept after a restart or deploy. Before, every restart switched everything back on.
+- Open trades are not closed by /stop: stop, target and time exit keep working. N4 on the VM is a separate bot and is not covered.

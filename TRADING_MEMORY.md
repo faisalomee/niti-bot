@@ -241,3 +241,14 @@ No bot change. Scripts on chart-connector branch vm: `n_gap.py`, `n_gap2.py`, `n
 - **Failed:** 2,592 other versions (age, BTC move, weakness, funding, volume, exits). The best on 2020-24 gave about 0 on BingX. No hedge or half hedge: not better.
 - **Effect now:** BTC is about 28% under its 200-day mean, so NS4 stays off until that shrinks to 10%.
 - **Next:** compare the first live trades with paper.
+
+## EXP017 (2026-12-26 NZ) Bull basket: first candidate for the long side
+- **Changed:** no bot change. New test `vm/n_pair.py`, `n_pair2/3/5/6.py`: one trade = a basket of coins. The BingX test data was found broken and rebuilt (`vm/n_full.py`).
+- **Rule:** BTC over its 200-day and its 30-day mean. At 00 UTC, from the 80 most traded coins (crypto only), LONG the 8 nearest their 30-day high, SHORT the 8 farthest, equal dollars. Basket stop 10% of one side, target 30%, at most 480 h, a 50% stop on every leg. New basket at most every 3 days, at most 3 open.
+- **Result, every start day (overlapping), real funding and cost:** Binance 2020-24 698 starts 55% 1:2.0 +0.57R; 2025-26 195 starts 59% 1:1.7 +0.60R; BingX 52 starts 63% 1:1.9 +0.75R.
+- **As a real book:** 2020-24 179 trades 55% 1:2.1 +0.64R, drawdown 12.1R; 2025-26 50 trades 64% 1:1.5 +0.66R, 4.5R; BingX 14 trades 50% 1:1.7 +0.36R, 4.7R.
+- **Worked:** random coins give -0.06R; 2020, 21, 23, 24, 25, 26 all positive with the 8%/12% base; all 160 stop/target/hold sets positive on 2025-26; best 3 coins 18-19% of the profit.
+- **Weak:** BingX has only Aug-Oct 2026 (14 trades, 3 months). 3 or 5 coins a side fail on BingX, so 16 legs are needed. The 10%/30%/480 h exit was one of four compared with all data in view. Hourly closes, no 1m replay. Off now (BTC far under the 200-day mean).
+- **Data error found:** the shared BingX panel misses about 24% of the hours. NS4 with the 200-day rule on complete data: 52 trades 44% 1:1.7 +0.16R (EXP016 said 46, 48%, +0.18R); the part that is cut made +0.09R there, so BingX barely supports the fix, Binance does. NS3 on complete data: 1.6/wk 64% +0.21R.
+- **Failed:** bear market baskets: 6 of 103 rules hold. Flat market: win over 50% but R:R only 1:1.1 to 1:1.3.
+- **Next:** 1m replay of the basket stop, minimum order sizes for 16 legs, then paper. Big-coin long, lonely squeeze and N2 again on complete BingX data. The n_hunt table is being rebuilt on it.

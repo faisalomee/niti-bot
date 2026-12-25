@@ -212,3 +212,12 @@ Bar: win >= 50% and R:R >= 1:2 on realised trades. No bot change. Chosen on Bina
 - **30-alt basket as one trade, 28 ideas** (`n_index.py`, `n_index2.py`): one real lead. Short the basket when it breaks its 5-day low after a calm week (7-day hourly volatility in its own lowest 40% of 30 days), stop 4.5%, target 2R, 72 h: Binance 2020-26 188 trades, 53%, +0.23R, t 2.3; BingX 0.4/wk, 47%, 1:1.7, +0.19R (few trades). Opposite side loses (-0.30R on the 7-day version), random hours about 0, not-calm breaks about 0. Below the bar and only about 0.5 trades a week.
 - **Worked:** the same-hour random control and unseen 2025-26 data removed every false edge. **Failed:** single-coin 1h signals of all kinds.
 - **Next:** calm-week break as a filter or on smaller groups of coins to get more trades; not another sweep of single-coin 1h signals.
+
+## EXP014 (2026-12-25, NSET): edge search goes on, learned model, funding error found, one near miss
+No bot change. Scripts on chart-connector branch vm. Chosen on Binance 2020-24 unless said.
+- **Funding error in older 1h tests:** `nfix_lane`, `n2_ideas`, `n_edge` and similar charge rate/8 per hour. Coins that settle every 1 or 4 h pay more. `vm/n_fund.py` gives the real settlements per hour; use it from now on. Live NS3 rechecked with it: BingX 1.7/wk, 66%, +0.244R, same as before.
+- **Squeeze limit short on 1m bars** (`n_lim1m.py`, `n_sq.py`): first shown as +0.44R on BingX without funding. With funding and a 10-position cap about 0 (-0.08 to +0.10R), and 2020-24 mostly negative. Withdrawn. The two scripts also differ before funding; the cause was not found.
+- **Near miss, "lonely squeeze" short** (`n_iso*.py`): coin up 5-30% in 24 h with funding <= -0.03%, limit 0.21% above the signal bar's high for 12 h, only if under 0.3% of traded coins filled the same way in 6 h and the 30-alt mean is down over 4 h; stop 8%, target 24%, 168 h. Real funding, R per trade: 2020 +0.21, 2021 +0.21, 2022 +0.57, 2023 +0.13, 2024 +0.20, 2025 +0.26, 2026 +0.36, BingX +0.41 (2.4/wk, 50%, 1:1.8). Binance win 36-52%. The 1m replay found only 13 trades (looser 0.5% version) and lost -0.23R, so not proven. Not live.
+- **Learned model on 65 facts, every coin every 4 h** (`n_tab.py`, `n_ml.py`): no useful score on 2025-26 or BingX. That run used the old funding.
+- **Running:** `vm/n_hunt.py`, repeat job in lane nser, on tables with real funding.
+- **Next:** candidates from n_hunt must pass a minute replay with real funding before they are reported.

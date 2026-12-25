@@ -221,3 +221,13 @@ No bot change. Scripts on chart-connector branch vm. Chosen on Binance 2020-24 u
 - **Learned model on 65 facts, every coin every 4 h** (`n_tab.py`, `n_ml.py`): no useful score on 2025-26 or BingX. That run used the old funding.
 - **Running:** `vm/n_hunt.py`, repeat job in lane nser, on tables with real funding.
 - **Next:** candidates from n_hunt must pass a minute replay with real funding before they are reported.
+
+## EXP015 (2026-12-25, NSET; Faisal: build for the side and the market where the live engines are weak)
+No bot change. Scripts on chart-connector branch vm: `n_gap.py`, `n_gap2.py`, `n_major.py`, `n_major2.py`. Rules chosen on Binance 2020-24, real funding.
+- **Map (BingX, last year, share of hours):** old bull (BTC over its 30-day mean for 96 h+ and 30d > +5%) 19%, new bull 13%, flat (30d within 5%) 37%, bear 37%. LONG is allowed only through N2: 31% of old bull, 13% of new bull, 4% of flat, 0% of bear. The other three engines are short only. The gap is the long side.
+- **Alt longs:** 1,264 rules by market type, then 8,307 switched on by the alts themselves. 194 were good in every year 2020-24, 1 held on 2025-26 and BingX (all rules: 5%). Alt longs broke in 2025-26.
+- **Big coins, long:** over the 20-day high, BTC over its 200-day mean, stop 2.5 average day ranges, 168 h. Nine coins picked with today's list: 51% / 53% / BingX 47%, +0.23 / +0.30 / +0.34R (2R target).
+  Same rule on the top 10 by volume AT THE TIME: 2020-24 400 trades 50% 1:1.7 +0.21R (weekly t 1.5), 2025-26 87 trades 46% 1:1.5 +0.10R, BingX 16 trades 44% 1:2.1 +0.21R. Every active year positive, but half the edge on unseen data came from hindsight in the coin list. Worst drawdown -12.3R. About 2 trades a week while on.
+- **Not live:** under 50% win on unseen data, and it is off now (BTC 49,384, 200-day mean 68,556).
+- **Bad control, do not reuse:** "other hour" in n_major2 draws from 15 days either side of the breakout, so it knows the rise. Use "other coin" (+0.09R / -0.01R).
+- **Next:** stop 1.5 day ranges with a 3R target was better (+0.30 / +0.27 / +0.66R, 45% win) but was seen after the fact; it needs fresh data.

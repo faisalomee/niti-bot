@@ -231,3 +231,13 @@ No bot change. Scripts on chart-connector branch vm: `n_gap.py`, `n_gap2.py`, `n
 - **Not live:** under 50% win on unseen data, and it is off now (BTC 49,384, 200-day mean 68,556).
 - **Bad control, do not reuse:** "other hour" in n_major2 draws from 15 days either side of the breakout, so it knows the rise. Use "other coin" (+0.09R / -0.01R).
 - **Next:** stop 1.5 day ranges with a 3R target was better (+0.30 / +0.27 / +0.66R, 45% win) but was seen after the fact; it needs fresh data.
+
+## EXP016 (2026-12-25, NSET; Faisal: fix NS4 first): NS4 off while BTC is deep under its 200-day mean, LIVE + paper
+- **Remeasured the live rule** (own code `vm/n_ns4.py`, real funding, R per trade): Binance 2020-24 432 trades 57% +0.30; 2025-26 344 trades 53% +0.15; BingX 105 trades 51% +0.07. So the fade the BOT and GAP tabs saw is real.
+- **Where it loses:** new bulls inside a deep bear. All loose entries with BTC more than 10% under its 200-day mean: 2023-24 -0.60, 2025-26 -0.14, BingX -0.23 (2020-22 +0.12).
+- **Change:** no new NS4 trade while BTC is more than 10% under the mean of its last 200 finished daily closes; unknown mean = no trade. Open trades, exits, size, hedge unchanged.
+- **After:** 2020-24 354 trades 59% 1:1.5 +0.37; 2025-26 222 trades 55% 1:1.3 +0.25; BingX 46 trades 48% 1:1.6 +0.18 (about 1 a week). At $3 risk per week: +$1.56 / +$1.60 / +$0.52.
+- **Limits:** the level was looked at on all sets (0% gives BingX 0.00, -5% +0.06, -10% +0.18), so BingX is weak proof; without its best 3 coins BingX is +0.04. Still under the bar (50% and 1:2).
+- **Failed:** 2,592 other versions (age, BTC move, weakness, funding, volume, exits). The best on 2020-24 gave about 0 on BingX. No hedge or half hedge: not better.
+- **Effect now:** BTC is about 28% under its 200-day mean, so NS4 stays off until that shrinks to 10%.
+- **Next:** compare the first live trades with paper.

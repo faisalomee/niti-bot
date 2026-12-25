@@ -15675,7 +15675,7 @@ def _n2s_btc():
         if len(c) >= 232:
             sma = [sum(c[k - 200:k]) / 200.0 for k in range(len(c) - 31, len(c) + 1)]
             v = {"d200": c[-1] / sma[-1] - 1.0, "slope": sma[-1] / sma[0] - 1.0, "r180": c[-1] / c[-181] - 1.0,
-                 "under": c[-1] < sma[-1]}
+                 "under": c[-1] < sma[-1], "sma": sma[-1]}
     except Exception as ex:
         print(f"[NVPAPER N2s BTC] {ex}")
     _N2S_BTC.update(day=day, v=v)
@@ -16127,12 +16127,17 @@ def nv_loop():
 # and LONG the same dollars of BTC. Stop 5 x ATR24 (3..25%) on the coin, TP 2 x the stop, 168 h, cap 8, 24 h cooldown per coin.
 # GAP numbers at $3 risk per calendar week, costs and funding in: BingX 2025-26 3.0 trades 56% win R:R 1.26 +$2.19;
 # Binance 2020-26 2.1 trades 57% win R:R 1.35 +$1.90. No trades in a bear market.
+# EXP016 (NSET, own code, real funding), R per trade before -> after the 200-day rule: Binance 2020-24 +0.30 -> +0.37, 2025-26 +0.15 -> +0.25,
+# BingX +0.07 -> +0.18 (46 trades, 48% win, R:R 1.6).
 import bisect as _bisect
 
 NS4 = {"open": {}, "closed": [], "cool": {}, "start_ts": time.time(), "done": 0}
 NS4_CFG = {"risk": 3.0, "cap": 8, "mult": 5.0, "tp": 2.0, "hold_h": 168, "fee": 0.0010, "slip": 0.0005, "stop_slip": 0.0030}
 NS4_LOCK = _threading.RLock()
 NS4_REG = {"bull": None, "age": 0, "btc": 0.0, "ma": 0.0}
+
+
+NS4_MIN_D200 = -0.10
 
 
 def ns4_regime(c):
@@ -16194,7 +16199,12 @@ def ns4_scan(hour_ts):
     reg = ns4_regime([x[4] for x in bars])
     bull, age, b24, px, ma = reg[-1]
     NS4_REG.update(bull=bull, age=age, btc=px, ma=ma)
-    on = bull and age < 96
+    # EXP016 (2026-12-25): no new trade while BTC is more than 10% under the mean of its last 200 finished daily closes (bounces in a
+    # deep bear lost in 2023-26). Unknown mean = no trade.
+    d_ = _n2s_btc()
+    d200 = px / d_["sma"] - 1 if d_ and d_.get("sma") else None
+    NS4_REG["d200"] = d200
+    on = bull and age < 96 and d200 is not None and d200 >= NS4_MIN_D200
     # signals while the regime is off also start the 24 h cooldown; after a gap the last 72 bars are read again
     back = 72 if NS4["done"] < hour_ts - NX_H1 else 0
     k = {"signal": 0, "opened live": 0, "opened on paper": 0}
@@ -16215,8 +16225,8 @@ def ns4_scan(hour_ts):
                 k["opened on paper"] += ns4_open(sym, stp, t)
     NS4["cool"] = {a: b for a, b in NS4["cool"].items() if b > hour_ts - 48 * NX_H1}
     NS4["done"] = hour_ts
-    why_funnel("NS4", hour_ts, [("BTC over its 30-day mean", int(bull)), ("first 4 days", int(on))] + list(k.items()),
-               f"BTC {px:.0f} vs mean {ma:.0f}, {'bull' if bull else 'bear'} for {age}h, 24h {b24 * 100:+.1f}%")
+    why_funnel("NS4", hour_ts, [("BTC over its 30-day mean", int(bull)), ("first 4 days", int(bull and age < 96)), ("BTC not deep under its 200-day mean", int(on))] + list(k.items()),
+               f"BTC {px:.0f} vs mean {ma:.0f}, {'bull' if bull else 'bear'} for {age}h, 24h {b24 * 100:+.1f}%, vs 200d mean {'unknown' if d200 is None else f'{d200 * 100:+.1f}%'}")
     ns4_save()
 
 
@@ -16288,6 +16298,8 @@ def ns4_manage():
 def ns4_line():
     C = NS4["closed"]
     st = "waiting for a new BTC bull start" if not (NS4_REG["bull"] and NS4_REG["age"] < 96) else "ON"
+    if st == "ON" and (NS4_REG.get("d200") is None or NS4_REG["d200"] < NS4_MIN_D200):
+        st = "off: BTC deep under its 200-day mean"
     if NS4_REG["bull"] is None:
         st = "no scan yet"
     if not C:

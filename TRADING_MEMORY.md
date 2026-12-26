@@ -275,3 +275,10 @@ No bot change. Scripts on branch vm: `n_spike.py`, `n_legs.py`. Chosen on Binanc
 - **Overlap:** the bull version is a slower NS4, so it is a candidate to improve NS4, not a seventh engine.
 - **Next thought:** all searches PICKED one rule; the weak effects are many and agree. Average them: one score per coin from all facts together, equal weights, short the bottom.
 - **Do not restart Render while B10 (GAP, main account) holds trades:** the bot would adopt its shorts and put a 5% stop on its BTC long.
+
+## EXP020 (2026-12-26, NSET): round 5, one averaged score per coin
+No bot change. Script `vm/n_score.py`, same four sets as EXP019.
+- **Thought:** picking the best rule picks luck, so average 8 facts with signs fixed beforehand, stops in units of the coin's own day range. 6 scores, both ends, 27,216 rules.
+- **Result:** 459 good in every year 2020-24, 213 (46%) hold, 56 with win >= 50% and +0.12R in all four, none near 10 trades a week. Best by the weakest set: short the 2 weakest, BTC long beside, BTC over 200d and 30d mean, stop 1.5 day ranges, target 3x, 480 h: 51% 1:1.6 +0.23R / 63% 1:1.3 +0.39R / BX1 56% 1:1.6 +0.38R / BX2 64% 1:1.1 +0.27R at 0.5-2.4 a week. 2021 -0.10R. **Failed on trades and R:R.**
+- **Learned:** averaging is no better than the single 7-day or 30-day-high ranking (EXP019). Longs of the strongest: +0.20 to +0.26R before 2025, -0.10R after. Four different roads (basket, legs, score, NS4) end at the same effect: weak alts lose to BTC in a bull, worth about +0.2 to +0.35R a trade.
+- **Next thought:** the signal is not the limit, the PRICE is. Same weak-coin signals, but sell only into a bounce with a limit order: nearer stop, further target. The any-market signal of EXP019 (4 weakest of 3 days, 17-23 a week, 53-58% win, 1:0.9) has trades to spare for missed fills.

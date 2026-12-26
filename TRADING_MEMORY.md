@@ -290,3 +290,13 @@ No bot change. Scripts `vm/n_bounce.py`, `vm/n_stock.py`.
 - **Round 7, thought: leave crypto. US stock dips (27 of 27 years positive with a small target) with a limit and a wide target.** 632 stocks, 9 signals, 5,136 rules, 2000-2026. 0 rules with 10+ a week and win >= 50% in all periods; nothing at 10+ a week is above zero with a stop. Best: 5-day fall in an uptrend, limit 1.5 ATR lower: 2-3 a week, 53-54%, 1:1.0-1.1, +0.05 to +0.09R. **Failed.** The dip edge lives in the quick small exit; a wide target loses it.
 - **After 7 rounds:** win rate and R:R trade against each other everywhere. Real effects on candles are worth +0.05 to +0.1R at 10+ a week or +0.2 to +0.4R at 1-5 a week in a bull. The bar (+0.5R at 10+ a week) is about five times that.
 - **Next thought:** use what was proven to make the engines that already trade better: NS4 with the 30-day-high list and the limit entry, compared trade by trade with the live rule.
+
+## EXP022 (2026-12-26, NSET): NS4 plus a second entry, a better NS4 (not live yet)
+- **Changed:** no bot change. Script `vm/n_ns4c.py`. Live NS4 (with the -10% 200-day rule) against the EXP021 entry (daily 00 UTC, 8 of the 80 most traded farthest from their 30-day high, BTC over its 200-day and 30-day mean, limit +1.0 day range for 48 h, stop 1.2 day ranges, 2R, 168 h, BTC long beside) and both in one book (cap 12, one per coin).
+- **$ a week at $3 risk, live alone -> both:** Binance 2020-24 +1.44 -> +2.88; 2025-26 +1.37 -> +3.15; BingX Jun 2024 - Nov 2025 +3.99 -> +6.78; BingX last year +0.42 -> +1.12.
+- **Both:** 4.0 / 4.0 / 6.3 / 1.8 trades a week, win 56 / 57 / 59 / 55%, R:R 1:1.3 / 1.3 / 1.4 / 1.2. Every year 2020-26 positive.
+- **Cost:** worst drawdown $83 -> $84, $25 -> $35, $19 -> $50, $18 -> $33. Up to 12 open = $36 at risk.
+- **Limit +0.6 instead of +1.0:** more trades (2-7 a week), less per trade, BingX last year no gain. Prefer +1.0.
+- **Limits:** the new entry was picked after seeing all four sets (EXP021). Hourly fills, no 1m replay. Off now (BTC 28% under its 200-day mean).
+- **Lost time:** a job name already used on the VM is never run again. Always use a new name.
+- **Next:** 1m or 15m check of the limit fills, then paper.

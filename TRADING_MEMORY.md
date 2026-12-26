@@ -263,3 +263,15 @@ No bot change. Scripts on chart-connector branch vm: `n_gap.py`, `n_gap2.py`, `n
 - **Round 2, thought: one coin's direction does not carry over, the ranking between coins does (EXP017), so make it fast for more trades.** Baskets of 8, held 12-72 h, 14 facts, 3 modes, 6 market types, 24,192 rules. Every year 2020-24 positive: 112; also positive on 2025-26 and BingX: 26; win >= 50% and +0.15R everywhere: 0. Best: flat market, short the 8 weakest of the last 24 h against BTC: 13/wk 51% +0.20R before 2025, 19/wk 44% -0.01R after. **Failed.**
 - **Learned:** the ranking edge needs 2-3 weeks to pay; at 1-3 days cost and noise take it.
 - **Next thought:** NS1 shorts fake spikes. The spikes that do NOT fall back within a day or so are the real ones (squeezed shorts must buy): test the LONG after a held spike, and NS1-type spikes on coins and stock perps it now skips.
+
+## EXP019 (2026-12-26, NSET): rounds 3 and 4 of the 30-minute rethinking
+No bot change. Scripts on branch vm: `n_spike.py`, `n_legs.py`. Chosen on Binance 2020-24, shown on Binance 2025-26, BingX Jun 2024 - Nov 2025 (BX1) and BingX last year (BX2).
+- **Round 3, thought: a spike that holds is real, so go LONG after it** (12 spike sizes, 5 waiting times, 4 states, both sides, 36,672 rules). 231 good in every year 2020-24, 21 hold, 0 with win >= 50% everywhere. Best long (up 12% in 4 h, still at the high 3-6 h later): 14/wk 31% 1:2.2 +0.01R in 2025-26. **Failed.** Holding spikes neither fall nor rise reliably.
+- **Round 4, thought: the 2-3 week ranking is what carries, so make every coin its own trade** (7 facts, both ends, 6 markets, 18,432 rules). 304 good before 2025, 166 (55%) hold: far better than single-coin signals. It is the SHORT side only, with BTC long beside it; longs: 1 of 40 hold.
+  - 8 weakest of the last 7 days, BTC over its 200-day and 30-day mean, stop 20%, target 40%, 480 h: 54% 1:1.3 +0.18R / 56% 1:1.6 +0.36R / BX1 54% 1:1.5 +0.28R / BX2 54% 1:1.3 +0.19R. 3-5 trades a week, 1 a week on BX2. 2021 was -0.12R.
+  - 8 farthest from the 30-day high, stop 30%, target 30%: 64-68% win, 1:0.9-1.0, +0.19 to +0.23R in all four, t 7.3, every year positive.
+  - 4 weakest of the last 3 days, any market, no hedge, 12%/12%: 17-23 trades a week, 53-58% win, but 1:0.9 and only +0.02 to +0.09R.
+- **Why not the bar:** 10 a week, 50% and 1:2 together means +0.5R x 10 a week. The stable effect is worth about +0.2 to +0.35R at 3-5 a week in a bull, or +0.05 to +0.09R at 20 a week in any market.
+- **Overlap:** the bull version is a slower NS4, so it is a candidate to improve NS4, not a seventh engine.
+- **Next thought:** all searches PICKED one rule; the weak effects are many and agree. Average them: one score per coin from all facts together, equal weights, short the bottom.
+- **Do not restart Render while B10 (GAP, main account) holds trades:** the bot would adopt its shorts and put a 5% stop on its BTC long.

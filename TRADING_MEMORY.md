@@ -300,3 +300,13 @@ No bot change. Scripts `vm/n_bounce.py`, `vm/n_stock.py`.
 - **Limits:** the new entry was picked after seeing all four sets (EXP021). Hourly fills, no 1m replay. Off now (BTC 28% under its 200-day mean).
 - **Lost time:** a job name already used on the VM is never run again. Always use a new name.
 - **Next:** 1m or 15m check of the limit fills, then paper.
+
+## EXP023 (2026-12-26) NS4 replaced: old weak-coin-only NS4 deleted, B10 is NS4 now (Faisal: "ns4 kono edge na totally dete kore okhane b10 boshe live hobe")
+- Changed (niti-bot): old NS4 scan, live orders and paper book removed. NS4 = B10 on the VM (chart-connector vm/b10_live.py, service omee-b10-live, main account): O6 + weak coin (S2) + quiet 30-day-low break (A3), bull only (BTC over its 30-day mean), shared BTC-USDT LONG hedge, cap 16, $2 or 1% of equity.
+- Changed (recognition): B10 opens CROSSED, this bot opens ISOLATED. A crossed coin SHORT or crossed BTC LONG that is in no book here = NS4: not adopted after a restart, no emergency stop from the sweep, coin blocked for N3/N5/N6B, open/close messages, journal and report line (tag nxs4). Close PnL: coin part from BingX income, BTC hedge part is estimated.
+- Changed (switch): /stop, /start, /ns4_stop, /ns4_start reach B10 through the LONG leverage setting of NEO-USDC (3x = no new entries, 5x = go; a pair nobody trades, no order). B10 reads it before every entry; open trades keep stop, target and time exit.
+- Changed (B10): the weak-coin leg takes no entry while BTC is more than 10% under its 200-day mean, unknown = no entry.
+- Results: no new backtest. GAP's numbers for B10 without the 200-day rule, not re-run here: BingX 10.1 trades/wk, 52% win, RR 1:1.43, +0.24R, about +$4.77/wk at $2 risk, max drawdown $39; 2026 weak (Binance about +0.05R).
+- Worked: offline test with fake positions (adopt, sweep, same-coin block, close message, failed position call, switch both ways, B10 routing with BTC -28% / -5%).
+- Failed / open: a crossed position opened by hand would also be read as NS4 (shorts, or a BTC long). B10 trades only in a bull; the regime is BEAR now.
+- Next: check the first real NS4 trade end to end (message, stop seen, journal PnL vs BingX income); re-run B10 on complete BingX data with the 200-day rule.

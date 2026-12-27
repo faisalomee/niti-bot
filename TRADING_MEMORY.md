@@ -310,3 +310,12 @@ No bot change. Scripts `vm/n_bounce.py`, `vm/n_stock.py`.
 - Worked: offline test with fake positions (adopt, sweep, same-coin block, close message, failed position call, switch both ways, B10 routing with BTC -28% / -5%).
 - Failed / open: a crossed position opened by hand would also be read as NS4 (shorts, or a BTC long). B10 trades only in a bull; the regime is BEAR now.
 - Next: check the first real NS4 trade end to end (message, stop seen, journal PnL vs BingX income); re-run B10 on complete BingX data with the 200-day rule.
+
+## EXP024 (2026-12-27, NSET): rounds 8 to 11, a real LONG edge but too few trades
+No bot change. Scripts on branch vm: `n_sbk.py`, `n_idx.py`, `n_burst.py`, `n_burst2.py`, `n_burst_lane.py`. Sets: Binance 2020-24 (chosen here), Binance 2025-26, BingX Jun 2024 - Nov 2025, BingX last year.
+- **Round 8, 632 US stocks, long-short baskets and earnings-size jumps, 2000-2026:** 3,132 rules, 0 with win >= 50% and 1:1.4 in all periods. Best: LONG after a jump to a 52-week high 2/wk 47-49% 1:1.6, only about +0.1R over random days of the same (surviving) stocks. **Failed.**
+- **Round 9, trade the average of 60 alts as one market:** 0 at the bar, but after a sudden jump of the whole alt market LONG the leaders is positive in every year 2020-26, 1-2 events a month.
+- **Round 10, every leader its own trade (28,800 rules):** jump of the alt index (4h >= 2.5 sd or 12h >= 2 sd or 1h >= 3 sd), alt index over its 30-day mean -> LONG the 5 coins nearest their 30-day high, stop 2.5 day moves, target 2R, 72 h. 3.4/wk 54% 1:1.55 +0.18R | 2.1/wk 50% 1:1.70 +0.18R | 3.3/wk 50% 1:1.70 +0.17R | 2.9/wk 53% 1:1.53 +0.19R. Every year positive, per-event t 4.6, random hours about 0. **Good edge, below the bar on trades and R:R.** Hourly bars, no minute check yet.
+- **Learned:** the same pipeline on invented random prices gives t up to 3.8, so t under 4.5 means nothing here.
+- **Round 11:** more events and market-based exits (`n_burst2_1227a`), then `n_burst_lane` keeps searching by itself in lane nser (replaces n_hunt: 3.9M ideas, 0 pass).
+- **Next:** read results/n_burst_lane.txt; minute check of the best one.

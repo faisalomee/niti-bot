@@ -330,3 +330,8 @@ No bot change. Scripts on branch vm: `n_sc1.py`, `n3_floor.py`. ZONE had already
 - **Fast spikes and drops traded back (4-12% in 15-60 min, out in 4-48 h, both sides, 93,312 rules, Binance 2021-26 + BingX Sep-Dec):** 87 positive in all three sets, 0 with win >= 50% and 10+/wk in all. Best: short 8%+ in 1 h with 5x volume while BTC is under its 30-day mean and calm: every year positive but only +0.01..+0.07R before funding. **Failed.**
 - **NS1 with a lower volume floor (12% spike, BTC 24h >= -2% gate, 0.15% a side, no funding):** small-coin volume on BingX fell since November, so the $1M floor cuts most signals. Nov 1 - Dec 26: $1M 9.5/wk 68% 1:0.84 +0.23R, worst fall 3.6R -> $500k 21.4/wk 64% 1:0.80 +0.15R, worst fall 10.7R. Dec 2025 - Oct 2026: 19.7/wk +0.07R -> 21.7/wk +0.07R. The $500k-$1M coins alone: +0.11R since November, +0.01R before. Under $300k about 0. A 10% or 8% spike is weaker per trade.
 - **Next:** if Faisal says yes, floor $500k with half size ($3) for the $500k-$1M coins.
+
+## EXP027 (2026-12-29, NSET): NS1 (code N3) volume floor $1M -> $500k LIVE, half size under $1M (Faisal: "haa koro")
+- `N3["min_q24"]` 1e6 -> 5e5. Coins with $500k-$1M a day on BingX trade $15 notional ($3 at the 20% stop), others $30 ($6) as before. Paper uses the same. Everything else unchanged (12% spike, BTC 24h gate, cap 10, 48 h).
+- Expected from `vm/n3_floor.py` (no funding): since November about 21 trades a week, 64% win, about +$17/wk; Dec 2025 - Oct 2026 the added coins earned about 0.
+- Check after about 20 closed trades of the added coins: if they lose, put the floor back to $1M.

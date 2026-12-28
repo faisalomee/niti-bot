@@ -11893,7 +11893,7 @@ N3 = {
     "r4": 0.12, "r1": 0.12, "med24_min": -1.0,               # 2026-12-14: alt-median filter (-0.86%) REMOVED. vm/n3_wide.py $/wk at $20
     # live vs no-breadth: Binance 2021 -0.38/-0.31, 2022 +0.25/+0.35, 2023 +0.22/+0.66, 2024 +0.61/+0.72, 2025 +3.74/+4.78, 2026 +3.34/+3.40;
     # BingX Dec25-Dec26 11.4/wk +$5.00 -> 16.4/wk +$5.41 (win 64% -> 63%). Better or equal in every year, +44% trades.
-    "min_q24": 1e6, "max_bn_q7": 3e7, "bn_min_bars": 100,
+    "min_q24": 5e5, "max_bn_q7": 3e7, "bn_min_bars": 100,     # 2026-12-29 Faisal: floor $1M -> $500k, half size under $1M (vm/n3_floor.py, EXP027)
     "stop_pct": 0.20, "hold_h": 48, "cool_s": 86400,          # 2026-12-14: stop +30% -> +20% (BingX Dec25-Dec26 59.0R vs 32.8R; Binance 2021-26 96R vs 86R, positive in 5/6 years vs 4/6). TP = pre-spike close
     "late_s": int(os.environ.get("N3_LATE_SECONDS", 600)),
     "open": {}, "cool": {}, "done_bars": [], "last_note": "",
@@ -12182,7 +12182,14 @@ def n3_signal(bars, bar_ts):
 
 def _n3_msg_signal(sym, px, r4, r1, why):
     send_tg(f"🔔 N3 SIGNAL (not opened: {why})\n{sym} SHORT ~{px_round(sym, px) if px else '?'}\n"
-            f"4h {r4 * 100:+.0f}% | 1h {r1 * 100:+.0f}% | stop +30% | TP pre-spike close | 48h")
+            f"4h {r4 * 100:+.0f}% | 1h {r1 * 100:+.0f}% | stop +{N3['stop_pct'] * 100:.0f}% | TP pre-spike close | 48h")
+
+
+N3_FULL_Q24 = 1e6           # coins trading less than this a day on BingX get half the size
+
+
+def n3_size_x(q24):
+    return 1.0 if q24 is None or q24 >= N3_FULL_Q24 else 0.5
 
 
 def n3_open(sym, sig, bar_ts):
@@ -12191,7 +12198,7 @@ def n3_open(sym, sig, bar_ts):
     if not px:
         return "no price"
     prec = symbol_precision.get(sym, 4)
-    qty = round(N3["notional"] / px, prec)
+    qty = round(N3["notional"] * n3_size_x(q24) / px, prec)
     # 2026-12-09: ALLO N3 was rejected (min 12.199, bot sent 10.048 after the 3% scale-down)
     qty = nx_min_qty(sym, qty, px * N3["stop_pct"])
     if qty <= 0:
@@ -12234,7 +12241,7 @@ def n3_open(sym, sig, bar_ts):
     n3_save()
     print(f"[N3] OPEN {sym} SHORT {qty} @ {fill} SL {sl} lev {lev}")
     send_tg(f"✅ N3 {sym} SHORT FILLED\n"
-            f"Entry {px_round(sym, fill)} | SL {px_round(sym, sl)} (+30%) | TP {px_round(sym, tp)} (pre-spike close) | max 48h\n"
+            f"Entry {px_round(sym, fill)} | SL {px_round(sym, sl)} (+{N3['stop_pct'] * 100:.0f}%) | TP {px_round(sym, tp)} (pre-spike close) | max 48h\n"
             f"Notional ${qty * fill:.0f} | {lev}x | margin ${qty * fill / lev:.2f}\n"
             f"4h {r4 * 100:+.0f}% | 1h {r1 * 100:+.0f}% | {bnote}")
     return "opened"
@@ -15106,11 +15113,11 @@ def _np_n2(sym, side, atr, bar_ts, live):
                      (int(bar_ts) + (N2Z["hold_bars"] + 1) * N2Z_BAR) / 1000.0, live)
 
 
-def _np_n3(sym, pre, bar_ts, live):
+def _np_n3(sym, pre, bar_ts, live, q24=None):
     px = get_current_price(sym)
     if not px:
         return
-    notional = float(_NX_BASE.get("n3_notional") or N3["notional"])
+    notional = float(_NX_BASE.get("n3_notional") or N3["notional"]) * n3_size_x(q24)
     sl = px * (1 + N3["stop_pct"])
     tp = pre if px > pre else px * 0.97
     _np_open_generic(_np_e3(), sym, "SHORT", px, sl, tp, notional * N3["stop_pct"],
@@ -15158,7 +15165,7 @@ def n3_open(sym, sig, bar_ts):
     _NP_CTX["n3"] = None
     try:
         if res != "no price" and N3.get("on"):
-            _np_n3(sym, sig[4], bar_ts, res)
+            _np_n3(sym, sig[4], bar_ts, res, sig[2])
     except Exception as ex:
         print(f"[NPAPER N3 HOOK] {ex}")
     return res

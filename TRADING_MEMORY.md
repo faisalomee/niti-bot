@@ -319,3 +319,8 @@ No bot change. Scripts on branch vm: `n_sbk.py`, `n_idx.py`, `n_burst.py`, `n_bu
 - **Learned:** the same pipeline on invented random prices gives t up to 3.8, so t under 4.5 means nothing here.
 - **Round 11:** more events and market-based exits (`n_burst2_1227a`), then `n_burst_lane` keeps searching by itself in lane nser (replaces n_hunt: 3.9M ideas, 0 pass).
 - **Next:** read results/n_burst_lane.txt; minute check of the best one.
+
+## EXP025 (2026-12-29, NSET): N2 (code N5) live risk $3 -> $2, NS4 (B10) $2 -> $3 (Faisal)
+- NS4: since 12-27 22:12 UTC $3 a trade, equity limit 1% -> 2% (it really risked $1.63 before). Loss halt unchanged (20% of equity).
+- N2: `N5_RISK_USD` 3 -> 2. Why: four engines in one account with margin (`results/bot_margin/summary.txt`, start $156, NS4 at $2): four markets PnL +2538 -> +2523, loss 6440 -> 6101; BingX since 2026-09 PnL +161 -> +173, deepest fall 65 -> 48; Binance 2024-25 bull fall 171 -> 107; one market got worse (bear 107 -> 116).
+- Alt-burst long: 335 runs, 2.9M settings, none meets the whole bar.

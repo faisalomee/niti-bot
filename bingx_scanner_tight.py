@@ -14215,7 +14215,7 @@ N5_TP_R = 2.0
 N5_NOTIONAL_X = 60.0
 # Size: $3 (1.5% of equity). vm/n5_acct.py on a real $200 account with BingX margin: at $10 only 10-11 trades fit and the
 # account fell to $80 (2025-26); at $3 up to 36-40 fit, $/wk +4.5 / +3.4 / +1.0 / +5.7 / +3.3, lowest $128.
-N5_RISK_USD = 3.0
+N5_RISK_USD = 2.0          # 2026-12-29 Faisal: $3 -> $2 (same total profit, smaller falls: results/bot_margin)
 NX["n5"]["risk_pct"] = 0.015
 NX["n5"]["reserve"] = 17.0
 try:

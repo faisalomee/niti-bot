@@ -324,3 +324,9 @@ No bot change. Scripts on branch vm: `n_sbk.py`, `n_idx.py`, `n_burst.py`, `n_bu
 - NS4: since 12-27 22:12 UTC $3 a trade, equity limit 1% -> 2% (it really risked $1.63 before). Loss halt unchanged (20% of equity).
 - N2: `N5_RISK_USD` 3 -> 2. Why: four engines in one account with margin (`results/bot_margin/summary.txt`, start $156, NS4 at $2): four markets PnL +2538 -> +2523, loss 6440 -> 6101; BingX since 2026-09 PnL +161 -> +173, deepest fall 65 -> 48; Binance 2024-25 bull fall 171 -> 107; one market got worse (bear 107 -> 116).
 - Alt-burst long: 335 runs, 2.9M settings, none meets the whole bar.
+
+## EXP026 (2026-12-29, NSET): scalping for the weak market (Faisal: "ei bazar e trade kore emon scalping dekho")
+No bot change. Scripts on branch vm: `n_sc1.py`, `n3_floor.py`. ZONE had already tested 1 minute follow, fade, nets and trees on big coins: nothing.
+- **Fast spikes and drops traded back (4-12% in 15-60 min, out in 4-48 h, both sides, 93,312 rules, Binance 2021-26 + BingX Sep-Dec):** 87 positive in all three sets, 0 with win >= 50% and 10+/wk in all. Best: short 8%+ in 1 h with 5x volume while BTC is under its 30-day mean and calm: every year positive but only +0.01..+0.07R before funding. **Failed.**
+- **NS1 with a lower volume floor (12% spike, BTC 24h >= -2% gate, 0.15% a side, no funding):** small-coin volume on BingX fell since November, so the $1M floor cuts most signals. Nov 1 - Dec 26: $1M 9.5/wk 68% 1:0.84 +0.23R, worst fall 3.6R -> $500k 21.4/wk 64% 1:0.80 +0.15R, worst fall 10.7R. Dec 2025 - Oct 2026: 19.7/wk +0.07R -> 21.7/wk +0.07R. The $500k-$1M coins alone: +0.11R since November, +0.01R before. Under $300k about 0. A 10% or 8% spike is weaker per trade.
+- **Next:** if Faisal says yes, floor $500k with half size ($3) for the $500k-$1M coins.

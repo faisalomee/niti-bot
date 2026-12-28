@@ -2545,7 +2545,7 @@ def handle_telegram_commands():
                     PAPER_X["on"] = FU_CTRL["on"] = False
                     ema_alert_auto = False
                     switch_save()
-                    send_tg("ALL OFF: N3, N5, N6B, NS4 (live), every paper engine and the alerts. It stays off after a restart too.\n"
+                    send_tg("ALL OFF: N3, N5, N6B, NS4, NS5 (live), every paper engine and the alerts. It stays off after a restart too.\n"
                             "Open positions are NOT closed - they keep their stop, target and time exit.\n"
                             "Send /start to switch everything on again.")
                 # ---- Tight 2 Trapped-Block Fade: /t2_start /t2_stop ----
@@ -14159,7 +14159,7 @@ def nx_manage():
 #   N6 sumR base  -22/+175/-59/+127/+72/+123, BingX +288 ->  guard +133/+260/-26/+263/+50/+245, BingX +353
 # N3 / N7 showed no gain (kept unchanged). Live N1/N6 shorts are closed at market; paper the same at the last price.
 NX_BTC_GUARD = 0.02
-NX_BTC_GUARD_ENG = ("n1", "n6")
+NX_BTC_GUARD_ENG = ("n1", "n6", "ns5")      # 2026-12-29: NS5 (ex-NT) was tested with this guard
 
 
 def nx_btc_guard(hour_ts):
@@ -14171,7 +14171,7 @@ def nx_btc_guard(hour_ts):
         r = float(bar["close"]) / float(bar["open"]) - 1
         if r < NX_BTC_GUARD:
             return
-        print(f"[BTC GUARD] BTC 1h candle {r*100:+.2f}% >= +{NX_BTC_GUARD*100:.0f}% -> closing N1/N6 shorts (live + paper)")
+        print(f"[BTC GUARD] BTC 1h candle {r*100:+.2f}% >= +{NX_BTC_GUARD*100:.0f}% -> closing N1/N6/NS5 shorts (live + paper)")
         pos = None
         for k in NX_BTC_GUARD_ENG:
             e = NX.get(k)
@@ -14455,6 +14455,7 @@ def nx_status_lines():
             "n6": "EMA40 pullback SHORT + RK 2h Sell, stop 3 ATR, 50% at 0.75R, TP 4R, ON only breadth > 70%",
             "n7": "deep-dip LONG 1h, stop 8x ATR/2, trail +5%/1.5%, 4 days",
             "n6b": "7-day range breakdown SHORT, stop and TP one box height, 7 days, only while BTC 30d < 0",
+            "ns5": "fading pump SHORT (ex paper NP1), stop 3 ATR, TP 6 ATR, 24h, BTC guard",
             }
     for k, e in NX.items():
         on = "ON" if e["on"] else f"OFF - send /{k}_start"
@@ -14503,7 +14504,7 @@ def _n_cmd_start(_on):
         e["on"] = True
     nx_save()
     NS4_SW["on"] = True
-    _on.append("N5, N6B, NS4 LIVE and the paper engines")
+    _on.append("N5, N6B, NS4, NS5 LIVE and the paper engines")
 
 
 _origx_n_cmd_stop = _n_cmd_stop
@@ -14793,7 +14794,8 @@ def _np_admit(e, sym, side, entry, sl, risk):
 
 # 2026-12-20 (Faisal: "puraton N1 bondho koro"): old N1 paper (TP 0.4R) takes no new paper trades; the fixed N1v2 runs in
 # the NV paper book. Already-open old-N1 paper trades close on their own stop / TP / time exits. Old N1 left out of the summary.
-NP_STOPPED = {"N6": "2026-12-24, 48 closes -$45.63; replaced by N6B (range breakdown)"}      # 2026-12-24: N1 paper back on with the v3 rules (old 0.4R trades stay out of its score)
+NP_STOPPED = {"N6": "2026-12-24, 48 closes -$45.63; replaced by N6B (range breakdown)",
+              "NS5": "2026-12-29 Faisal: live only, its paper place NP1 stays free for a new strategy"}      # 2026-12-24: N1 paper back on with the v3 rules (old 0.4R trades stay out of its score)
 NP_N1V3_TS = 1798082700     # 2026-12-24 03:25 UTC
 print(f"[NPAPER] old paper engines stopped: {NP_STOPPED}")
 _np_orig_market_open = _nx_market_open
@@ -15085,7 +15087,7 @@ def nx_ntest_scan(hour_ts):
                 continue
             sl, tp = px + 3 * atr, px - 6 * atr
             risk = NT_NOTIONAL * 3 * atr / px
-            _np_open_generic(e, sym, "SHORT", px, sl, tp, risk, time.time() + 24 * 3600, "NT paper only")
+            ns5_try(sym, px, sl, tp, hour_ts)          # 2026-12-29 Faisal: "ns5 kore np1 k live koro", no paper copy any more
             n += 1
         print(f"[NT] hour {datetime.fromtimestamp(hour_ts / 1000, timezone.utc):%m-%d %H:%M} scanned {len(r24)}, signals {n}")
     except Exception as ex:
@@ -16334,6 +16336,117 @@ def _n_handle_cmd(text):
         send_tg(ns4_line())
         return True
     return _ns4_prev_cmd(text)
+
+
+# ============================================================================
+# 2026-12-29  NS5 = the paper engine NT / NP1, now LIVE (Faisal: "ns5 kore np1 k live koro. 3 dollar risk rakho"). Its paper copy is off.
+# Signal, stop, target, 24 h exit and BTC guard are the ones paper ran (nx_ntest_scan): 12h return < -4.401%, 24h return minus the coin mean
+# > +4.561%, funding < 0.0004%; stop 3 x ATR24, TP 6 x ATR24, max 24 h, 4 trades at most. Size: $3 at the stop (paper had $20 notional, about $2.3).
+# Paper 12-20..12-28: 35 closed, 63% win, +$24.04 (one trade +$8.55). BingX backtest 59% win, +$3.89/wk at $20 notional; Binance 2024 negative.
+# Own brake: once the realised NS5 result reaches -$20 no new NS5 trade is opened (open ones run on). Raise NS5_MAX_LOSS to go on.
+NS5_MAX_LOSS = -20.0
+NX["ns5"] = {"tag": "nxs5", "name": "NS5", "on": AUTO_RESUME_ON_START, "risk": 3.0, "risk_pct": 0.015, "reserve": 17.0, "lev": 10,
+             "max_concurrent": 4, "open": {}, "last_note": ""}
+_NS5 = {"halt_msg": False, "naked_msg": {}}
+
+
+def ns5_block():
+    """Reason why NS5 may not open now, else None (quiet checks: the same signal comes back every hour, no Telegram for these)."""
+    e = NX["ns5"]
+    if not e["on"]:
+        return "NS5 is OFF"
+    if "n_closed" in _state_unread or "nx_books" in _state_unread:
+        return "saved results not read yet"
+    n, _wr, p = _agg_closed(_n_rows(0, "nxs5"))
+    if p <= NS5_MAX_LOSS:
+        if not _NS5["halt_msg"]:
+            _NS5["halt_msg"] = True
+            send_tg(f"⛔ NS5 থেমেছে: মোট -${abs(p):.2f} ({n} ট্রেড), সীমা -${abs(NS5_MAX_LOSS):.0f}। নতুন ট্রেড নেবে না, খোলা ট্রেড নিজের stop/TP-তে চলবে।")
+        return f"loss brake: {p:+.2f}"
+    if len(e["open"]) >= e["max_concurrent"]:
+        return f"cap full ({len(e['open'])}/{e['max_concurrent']})"
+    return None
+
+
+def ns5_try(sym, px, sl, tp, hour_ts):
+    e = NX["ns5"]
+    if sym in e["open"]:
+        return "already open"
+    b = ns5_block()
+    if b:
+        why("NS5", sym, f"signal not opened: {b}")
+        print(f"[NS5] {sym} signal not opened: {b}")
+        return b
+    x = {"exit_due": time.time() + 24 * 3600, "bar_ts": hour_ts}
+    _load_price_prec()
+    mq = float(symbol_min_qty.get(sym, 0) or 0)
+    if mq * (sl - px) > 1.2 * e["risk"]:            # nx_min_qty may raise the size up to 12% of the account; NS5 stays at $3
+        why("NS5", sym, f"signal not opened: BingX minimum order would risk ${mq * (sl - px):.2f}")
+        return "min order too big"
+    before = _positions_map()
+    if before is None or any(s_ == sym for s_, _p in before):
+        why("NS5", sym, "signal not opened: coin already held or positions unreadable")
+        return "held"
+    try:
+        res = _nx_market_open(e, sym, "SHORT", sl, tp, e["risk"], x)
+    except Exception as ex:                 # e.g. a timeout after the entry was sent: the position may exist
+        print(f"[NS5 {sym}] open error: {ex}")
+        res = "no stop" if sym not in e["open"] else "opened"
+    print(f"[NS5] {sym} SHORT signal px {px} SL {sl} TP {tp} -> {res}")
+    if res == "no stop":                    # filled, stop refused, a market close was sent but its result is unknown
+        ns5_naked(sym, px, sl, tp, x)
+    return res
+
+
+def ns5_naked(sym, px, sl, tp, x):
+    """BingX can fill the entry and then refuse every further API order on the coin (code 109400). Never trust the emergency close: look at the
+    position; while it is there keep it in the book WITHOUT a stop id, so ns5_guard retries stop / close every 20 s."""
+    time.sleep(2)
+    pos = _positions_map()
+    q = (pos or {}).get((sym, "SHORT"), 0)
+    if pos is not None and q <= 0:
+        return
+    qty = q or 0
+    with NX_LOCK:
+        NX["ns5"]["open"][sym] = {"symbol": sym, "side": "SHORT", "qty": qty, "entry": px, "sl": sl, "tp": tp, "sl_id": None, "tp_id": None,
+                                  "tp_tries": 0, "lev": 5, "open_ts": time.time(), "gone": 0, "R": abs(sl - px), "naked": True, **x}
+    nx_save()
+    send_tg(f"🚨 NS5 {sym} SHORT এখনো খোলা, stop নেই। BingX অর্ডার আটকে রেখেছে। প্রতি ২০ সেকেন্ডে stop বসানো বা বন্ধ করার চেষ্টা চলছে।")
+
+
+def ns5_guard():
+    e = NX["ns5"]
+    for sym, t in list(e["open"].items()):
+        if not t.get("naked"):
+            continue
+        try:
+            pos = _positions_map()
+            if pos is None:
+                continue
+            q = pos.get((sym, "SHORT"), 0)
+            if q <= 0:
+                t["naked"] = False                  # closed: nx_manage books it as gone
+                continue
+            t["qty"] = q
+            px = get_current_price(sym) or t["entry"]
+            if px < t["sl"]:
+                sid = place_sl_guarded(sym, "BUY", "SHORT", px_round(sym, t["sl"]), q)
+                if sid:
+                    t.update({"sl_id": sid, "naked": False})
+                    nx_save()
+                    send_tg(f"✅ NS5 {sym}: stop বসেছে @ {px_round(sym, t['sl'])}")
+                    continue
+            place_market_order(sym, "BUY", q, "SHORT")
+        except Exception as ex:
+            print(f"[NS5 GUARD {sym}] {ex}")
+
+
+_ns5_prev_manage = nx_manage
+
+
+def nx_manage():
+    ns5_guard()
+    _ns5_prev_manage()
 
 
 if __name__ == "__main__":

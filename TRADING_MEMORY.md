@@ -335,3 +335,12 @@ No bot change. Scripts on branch vm: `n_sc1.py`, `n3_floor.py`. ZONE had already
 - `N3["min_q24"]` 1e6 -> 5e5. Coins with $500k-$1M a day on BingX trade $15 notional ($3 at the 20% stop), others $30 ($6) as before. Paper uses the same. Everything else unchanged (12% spike, BTC 24h gate, cap 10, 48 h).
 - Expected from `vm/n3_floor.py` (no funding): since November about 21 trades a week, 64% win, about +$17/wk; Dec 2025 - Oct 2026 the added coins earned about 0.
 - Check after about 20 closed trades of the added coins: if they lose, put the floor back to $1M.
+
+## EXP028 (2026-12-29, ZONE): NS5 = paper engine NT / NP1 goes LIVE, $3 risk (Faisal: "ns5 kore np1 k live koro. 3 dollar risk rakho")
+- **Rule unchanged from paper:** SHORT when 12h return < -4.401%, 24h return minus the coin mean > +4.561%, funding < 0.0004%. Stop 3 x ATR24, target 6 x ATR24, out after 24 h, closed when a BTC 1h candle rises 2% or more.
+- **Size:** $3 / stop distance (paper: $20 notional, about $2.3), 4 trades at most, one engine per coin, BingX minimum order may not push the risk over $3.60. Own brake: no new trade once the realised NS5 result is -$20 (`NS5_MAX_LOSS`).
+- **Paper copy off:** the NP1 place is empty for a new strategy. Open NT paper trades run to their own exit, history stays.
+- **No trade without a stop:** if BingX fills the entry and refuses the stop or the close (109400) or a call times out, the position stays in the book and every 20 s the stop or the close is tried again (`ns5_guard`). Other engines still have the old path.
+- **Evidence:** paper 12-20..12-28 35 closed, 63% win, +$24.04 (one trade +$8.55). BingX backtest 59% win, +$3.89/wk at $20. Binance 2024 negative. Weak spot: win/loss size about 1:1.24.
+- **Tests:** 11 offline cases with a fake exchange (size, repeat signal, BTC guard, 24 h exit, stop refused, blocked coin, timeout, cap, held coin, minimum order, brake).
+- **Next:** compare the first live fills with the signal price; look again after 30 closed trades.

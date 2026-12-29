@@ -366,3 +366,12 @@ No bot change. Scripts on branch vm: `n_fail.py`, `n_hedge.py`, `n_peer.py`, `n_
 - **8 related coins jump together -> trade the coin (5,562 rules):** 0 good in every year. Best LONG +0.14..+0.22R at 1-4 a week. **Failed.**
 - **Found on the way, NS5 (live, $3):** BOT's trade list with 4 places: Binance 2020-24 48-51% win, -0.03R; 2025-26 58% 1:0.82 +0.03R; BingX last year 59% 1:0.77 +0.02R (about $0.06 a trade). The 9 good paper days are not typical.
 - **Next:** `n_mkt_lane` (repeat job, replaces n_burst_lane): random market events x coin rankings, LONG and SHORT. Read results/n_mkt_lane.txt.
+
+## EXP032 (2026-12-29, ZONE): NS5 v2 LIVE, the repair (Faisal: "ns5 k fix kor")
+- **Why v1 lost:** real funding was never charged in its old test, and in a weak alt market the short coin bounces with everything. With under 30% of coins over their 1h EMA50 it lost on all four Binance sets; almost no trade reached the 6 ATR target.
+- **Changed:** 12h < -6%, 24h over the coin mean > 6% (was 4.4 / 4.6), only while > 30% of coins ($200k+ a day) are over their 1h EMA50, stop 2 x ATR24, target 3 x ATR24, 48 h (was 3 / 6 / 24 h). Same: funding < 0.0004%, market entry, BTC guard, 4 trades, $3 risk, brake -$20.
+- **Results, all costs and real funding, $3 risk (v1 -> v2, $ a week):** BingX last year +0.70 -> +2.73 (6.1/wk, 60%, 1:0.96, worst fall $38); Binance 2025-26 +1.97 -> +2.66 (10.2/wk, 59%, $46); 2023-24 -0.69 -> +0.43 (2.3/wk, 56%, $50); 2022 -0.98 -> +1.32 (1.7/wk, 66%, $9); 2020-21 -0.51 -> +0.16 (0.6/wk, 54%, $22).
+- **Checks:** all 20 neighbours around it (signal 4.4 to 8%, share 20 to 50%) positive in 2022, 2023-24, 2025-26 and BingX, 18 of 20 in 2020-21. For the 40% version: extra cost of 0.3% survives, 3 best coins out survives, a random calm coin in such hours loses.
+- **Failed:** a limit entry 0.5 ATR higher looked like +$4/wk but was look-ahead (the book knew which limits fill); run hour by hour it loses on BingX and Binance 2025-26. Never judge a limit entry with a book that skips unfilled orders.
+- **Limits:** win/loss size about 1:1, not the wanted 1:2. The share limit was picked after seeing all sets. The -$20 brake is inside a normal fall of this engine.
+- **Next:** look again after 30 closed trades.

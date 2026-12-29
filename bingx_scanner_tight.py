@@ -14455,7 +14455,7 @@ def nx_status_lines():
             "n6": "EMA40 pullback SHORT + RK 2h Sell, stop 3 ATR, 50% at 0.75R, TP 4R, ON only breadth > 70%",
             "n7": "deep-dip LONG 1h, stop 8x ATR/2, trail +5%/1.5%, 4 days",
             "n6b": "7-day range breakdown SHORT, stop and TP one box height, 7 days, only while BTC 30d < 0",
-            "ns5": "fading pump SHORT (ex paper NP1), stop 3 ATR, TP 6 ATR, 24h, BTC guard",
+            "ns5": "fading pump SHORT v2, stop 2 ATR, TP 3 ATR, 48h, BTC guard, only while > 30% of alts are over EMA50",
             }
     for k, e in NX.items():
         on = "ON" if e["on"] else f"OFF - send /{k}_start"
@@ -15062,20 +15062,45 @@ def _np_et():
     return {"name": "NT", "max_concurrent": 4, "lev": 10}
 
 
+def ns5_strong(hour_ts):
+    """share of coins ($200k+ in 24h) whose last 1h close is over their 1h EMA50, as in vm/ns5_fix.py. None = unknown."""
+    n = up = 0
+    for d in list(NXC.values()):
+        if len(d["t"]) < 50 or d["t"][-1] != hour_ts or sum(d["qv"][-24:]) < 2e5:
+            continue
+        c = d["c"][-600:]
+        e = c[0]
+        for x in c[1:]:
+            e += (x - e) * 2.0 / 51
+        n += 1
+        up += c[-1] > e
+    return up / n if n >= 50 else None
+
+
 def nx_ntest_scan(hour_ts):
+    """NS5 v2, 2026-12-29 (EXP032). See the NS5 block near the end of the file."""
     try:
         r24 = {}
         for sym, d in NXC.items():
-            if len(d["t"]) >= 30 and d["t"][-1] == hour_ts and d["c"][-25] > 0:
+            if len(d["t"]) >= 30 and d["t"][-1] == hour_ts and d["c"][-25] > 0 and sum(d["qv"][-24:]) >= 2e5:
                 r24[sym] = d["c"][-1] / d["c"][-25] - 1
+        when = f"{datetime.fromtimestamp(hour_ts / 1000, timezone.utc):%m-%d %H:%M}"
         if len(r24) < 50:
+            print(f"[NS5] hour {when} only {len(r24)} coins, no scan")
+            return
+        up = ns5_strong(hour_ts)
+        note = f"alts over EMA50 {'n/a' if up is None else f'{up * 100:.0f}%'} (needs > {NS5_ALTS_MIN * 100:.0f}%)"
+        NX["ns5"]["last_note"] = f"{when} UTC: {note}"
+        if up is None or up <= NS5_ALTS_MIN:
+            print(f"[NS5] hour {when} scanned {len(r24)}, closed: {note}")
+            why_funnel("NS5", hour_ts, [("coins", len(r24))], "NO SCAN - " + note)
             return
         mean24 = sum(r24.values()) / len(r24)
-        e = _np_et(); n = 0
+        n = opened = 0
         for sym, x in r24.items():
             d = NXC[sym]
             r12 = d["c"][-1] / d["c"][-13] - 1
-            if not (r12 < -0.04401 and x - mean24 > 0.04561):
+            if not (r12 < -0.06 and x - mean24 > 0.06):
                 continue
             f = get_funding_rate(sym)
             if f is None or f >= 0.000004:
@@ -15085,13 +15110,12 @@ def nx_ntest_scan(hour_ts):
             px = get_current_price(sym)
             if not px or atr <= 0:
                 continue
-            sl, tp = px + 3 * atr, px - 6 * atr
-            risk = NT_NOTIONAL * 3 * atr / px
-            ns5_try(sym, px, sl, tp, hour_ts)          # 2026-12-29 Faisal: "ns5 kore np1 k live koro", no paper copy any more
             n += 1
-        print(f"[NT] hour {datetime.fromtimestamp(hour_ts / 1000, timezone.utc):%m-%d %H:%M} scanned {len(r24)}, signals {n}")
+            opened += ns5_try(sym, px, px + 2 * atr, max(px - 3 * atr, px * 0.05), hour_ts) == "opened"
+        print(f"[NS5] hour {when} scanned {len(r24)}, {note}, signals {n}, opened {opened}")
+        why_funnel("NS5", hour_ts, [("coins", len(r24)), ("signals", n), ("opened", opened)], note)
     except Exception as ex:
-        print(f"[NT SCAN] {ex}")
+        print(f"[NS5 SCAN] {ex}")
 
 
 def _np_e2():
@@ -16344,6 +16368,12 @@ def _n_handle_cmd(text):
 # > +4.561%, funding < 0.0004%; stop 3 x ATR24, TP 6 x ATR24, max 24 h, 4 trades at most. Size: $3 at the stop (paper had $20 notional, about $2.3).
 # Paper 12-20..12-28: 35 closed, 63% win, +$24.04 (one trade +$8.55). BingX backtest 59% win, +$3.89/wk at $20 notional; Binance 2024 negative.
 # Own brake: once the realised NS5 result reaches -$20 no new NS5 trade is opened (open ones run on). Raise NS5_MAX_LOSS to go on.
+# 2026-12-29 v2 (Faisal: "ns5 k fix kor", EXP032): v1 lost on Binance 2020-24 and earned about nothing after funding. Cause: in a weak alt market the
+# short coin bounces with everything. Now: 12h < -6%, 24h over the coin mean > 6%, funding < 0.0004%, only while > 30% of coins are over their
+# 1h EMA50; stop 2 x ATR24, TP 3 x ATR24, 48 h, BTC guard. vm/ns5_final.py, all costs and real funding, $3 risk, cap 4, trades/wk, win, $/wk:
+# BingX last year 6.1 60% +2.73; Binance 2025-26 10.2 59% +2.66; 2023-24 2.3 56% +0.43; 2022 1.7 66% +1.32; 2020-21 0.6 54% +0.16.
+NS5_ALTS_MIN = 0.30
+NS5_HOLD_H = 48
 NS5_MAX_LOSS = -20.0
 NX["ns5"] = {"tag": "nxs5", "name": "NS5", "on": AUTO_RESUME_ON_START, "risk": 3.0, "risk_pct": 0.015, "reserve": 17.0, "lev": 10,
              "max_concurrent": 4, "open": {}, "last_note": ""}
@@ -16377,7 +16407,7 @@ def ns5_try(sym, px, sl, tp, hour_ts):
         why("NS5", sym, f"signal not opened: {b}")
         print(f"[NS5] {sym} signal not opened: {b}")
         return b
-    x = {"exit_due": time.time() + 24 * 3600, "bar_ts": hour_ts}
+    x = {"exit_due": time.time() + NS5_HOLD_H * 3600, "bar_ts": hour_ts}
     _load_price_prec()
     mq = float(symbol_min_qty.get(sym, 0) or 0)
     if mq * (sl - px) > 1.2 * e["risk"]:            # nx_min_qty may raise the size up to 12% of the account; NS5 stays at $3

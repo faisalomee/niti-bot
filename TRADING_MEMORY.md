@@ -358,3 +358,11 @@ Read-only tests on branch vm: `n_bal.py`, `n_balmin.py`, `n_baloff.py`. New pape
 - **Changed:** NS1 (n3), N2 (n5), NS3 (n6b). A refused stop or a timeout after the entry: the real position is checked, kept in the book and stop/close is retried every 20-30 s with a Telegram alert. An exit is booked and its stop cancelled only after BingX shows the position closed, else retried (also NS5). Entries, exits, sizes unchanged.
 - **Test:** 39 offline cases with fake BingX replies (13 per engine), all right. Not seen on a real refused stop yet.
 - NP1 (EXP029) stays on paper. **Next:** a new edge.
+
+## EXP031 (2026-12-29, NSET): new edge search, looking at our own shorts, a hedge, and groups of coins (Faisal: "new edge khoj")
+No bot change. Scripts on branch vm: `n_fail.py`, `n_hedge.py`, `n_peer.py`, `n_mkt_lane.py`. Three separate ideas, none passed.
+- **LONG a coin when our own short on it is stopped (2,268 rules, both ways, also after a win and after 3+ stops in 12 h):** any engine: about 0R. Best: after an NS5 stop with alts over their 30d mean, +0.15 / +0.23 / +0.25R but 31-37% win, under 1 a week. **Failed.**
+- **A LONG leg (BTC or 10 leading alts) beside every naked short (180 versions):** profit now $9.35/wk, falls $510. Best $9.52 / $506. Full hedge $6.67-7.40/wk and falls $496-544. The naked shorts earn from the market fall itself, a hedge takes that away. **Failed.**
+- **8 related coins jump together -> trade the coin (5,562 rules):** 0 good in every year. Best LONG +0.14..+0.22R at 1-4 a week. **Failed.**
+- **Found on the way, NS5 (live, $3):** BOT's trade list with 4 places: Binance 2020-24 48-51% win, -0.03R; 2025-26 58% 1:0.82 +0.03R; BingX last year 59% 1:0.77 +0.02R (about $0.06 a trade). The 9 good paper days are not typical.
+- **Next:** `n_mkt_lane` (repeat job, replaces n_burst_lane): random market events x coin rankings, LONG and SHORT. Read results/n_mkt_lane.txt.

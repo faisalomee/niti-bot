@@ -344,3 +344,12 @@ No bot change. Scripts on branch vm: `n_sc1.py`, `n3_floor.py`. ZONE had already
 - **Evidence:** paper 12-20..12-28 35 closed, 63% win, +$24.04 (one trade +$8.55). BingX backtest 59% win, +$3.89/wk at $20. Binance 2024 negative. Weak spot: win/loss size about 1:1.24.
 - **Tests:** 11 offline cases with a fake exchange (size, repeat signal, BTC guard, 24 h exit, stop refused, blocked coin, timeout, cap, held coin, minimum order, brake).
 - **Next:** compare the first live fills with the signal price; look again after 30 closed trades.
+
+## EXP029 (2026-12-29, NSET): a long that balances the short live set (Faisal: "tahole long khojo. balanced it")
+Read-only tests on branch vm: `n_bal.py`, `n_balmin.py`, `n_baloff.py`. New paper service `omee-np1-paper` = NP1 (`np1_paper.py`), no orders. niti-bot unchanged.
+- **Idea:** a long is judged inside the account with NS1 $6, N2 $2, NS3 $3, NS4 $3, NS5 $3 (BOT's trade lists, margin limit, start $164).
+- **NP1 = alt jump long, 10 coins nearest their 30-day high, stop 2.5 day moves, 2.5R, 72 h, index over its 30d mean or BTC over its 200d mean.** Account $/wk without -> with NP1 at $2: 2020-21 4.30 -> 7.80, 2022 5.74 -> 6.17, 2023-24 8.46 -> 10.49, 2025-26 14.31 -> 15.61, BingX last year 14.60 -> 16.76. All: 9.35 -> 11.38. Deepest falls summed $510 -> $548.
+- **It is an extra earner, not a real hedge:** weekly link with the rest about 0 (-0.21 .. +0.06). In the worst weeks of the live set it earned +$59, -$5, +$12, +$98, -$1.
+- **Minute check:** entering 1-5 minutes late changes nothing, but only 14 trades had minute data (Sep-Nov 2026) and those lost, -0.24R.
+- **Switch off (like now):** the same jumps earn about 0 (-0.20 .. +0.21R), so the switch stays.
+- **Next:** a long for the bear state; NP2 (crash long, ZONE) is the one on paper for it.

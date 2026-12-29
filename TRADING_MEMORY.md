@@ -375,3 +375,11 @@ No bot change. Scripts on branch vm: `n_fail.py`, `n_hedge.py`, `n_peer.py`, `n_
 - **Failed:** a limit entry 0.5 ATR higher looked like +$4/wk but was look-ahead (the book knew which limits fill); run hour by hour it loses on BingX and Binance 2025-26. Never judge a limit entry with a book that skips unfilled orders.
 - **Limits:** win/loss size about 1:1, not the wanted 1:2. The share limit was picked after seeing all sets. The -$20 brake is inside a normal fall of this engine.
 - **Next:** look again after 30 closed trades.
+
+## EXP033 (2026-12-29, NSET): calm-coin long, alone and with NP1 in the live account (Faisal: "humm chalau")
+No bot change. `vm/n_two.py calm`, event found by `n_mkt_lane` (1.2M rules tried, so the choice is partly luck).
+- **Rule:** BTC over its 200d mean and up 2 sd in 72 h (pause 8 h) -> LONG the 10 calmest of the 120 biggest coins, stop 3 day moves, 2R, 120 h.
+- **Result:** Binance 2020-24 2.3/wk 62% 1:1.73 +0.42R; 2025-26 1.4/wk 67% 1:1.90 +0.50R; BingX 24-25 2.1/wk 57% 1:1.78 +0.34R; BingX last year 0.9/wk 67% 1:2.09 +0.68R. Every active year positive, t 5.9. Random hours 36-49% win, about 0R. BingX best 3 coins 24% of the profit. Nearly all other rankings after the same event are positive too, so the event is the edge.
+- **More trades cost the edge:** jump 1.5 sd 20 coins 2-7/wk +0.04..+0.35R; 1 sd 20 coins 3.5-12/wk -0.10..+0.13R.
+- **With NP1:** together BingX last year 6.7/wk 52% 1:1.73 +0.25R. Account (NS5 v2 in it) live $10.55/wk falls $474 -> +NP1 $12.47 / $525 -> +both at $2 $13.44 / $559. On BingX last year $17.3 -> $18.9 -> $19.2.
+- **Status:** candidate, under 10 trades a week, off now (BTC 28% under its 200d mean), no minute check.

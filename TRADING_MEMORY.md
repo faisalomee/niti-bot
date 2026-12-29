@@ -383,3 +383,11 @@ No bot change. `vm/n_two.py calm`, event found by `n_mkt_lane` (1.2M rules tried
 - **More trades cost the edge:** jump 1.5 sd 20 coins 2-7/wk +0.04..+0.35R; 1 sd 20 coins 3.5-12/wk -0.10..+0.13R.
 - **With NP1:** together BingX last year 6.7/wk 52% 1:1.73 +0.25R. Account (NS5 v2 in it) live $10.55/wk falls $474 -> +NP1 $12.47 / $525 -> +both at $2 $13.44 / $559. On BingX last year $17.3 -> $18.9 -> $19.2.
 - **Status:** candidate, under 10 trades a week, off now (BTC 28% under its 200d mean), no minute check.
+
+## EXP034 (2026-12-29, NSET): LONG only while BTC is under its 200d mean (Faisal: "humm chalau")
+No bot change. `vm/n_two.py bear 0|1|2` and `bacc`. 15 market events, 4,075 rules, judged on bear hours only.
+- **Middle rule about 0R.** Buying after a fall (alts or BTC down 2.5 sd): 3 of 864 rules positive in all four sets. **Failed.**
+- **Only lead:** alts up 2 sd in 24 h -> LONG the 20 of the 120 biggest coins farthest under their 30d high, stop 1.5 day moves, 2R, 72 h. BingX last year 5.1/wk 49% 1:1.65 +0.18R, Binance 2025-26 47% 1:1.71 +0.15R, 2020-24 49% 1:1.43 +0.14R, t 1.7.
+- **Why it does not pass:** at 1.5 sd BingX last year is -0.04R and at 2.5 sd -0.02R, 12 h instead of 24 h -0.18R. Good at one setting only = probably luck. Win under 50%, only 27 events on BingX last year.
+- **In the account at $2:** $10.55 -> $11.13/wk, falls $474 -> $517. It helped in the short set's bad weeks in 2022 (+$190), hardly elsewhere (+$13 BingX).
+- **Next:** not another alt long in a bear. Look at other markets on BingX (gold, stock indexes) or at shorts that pay in the present market.

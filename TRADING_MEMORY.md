@@ -353,3 +353,8 @@ Read-only tests on branch vm: `n_bal.py`, `n_balmin.py`, `n_baloff.py`. New pape
 - **Minute check:** entering 1-5 minutes late changes nothing, but only 14 trades had minute data (Sep-Nov 2026) and those lost, -0.24R.
 - **Switch off (like now):** the same jumps earn about 0 (-0.20 .. +0.21R), so the switch stays.
 - **Next:** a long for the bear state; NP2 (crash long, ZONE) is the one on paper for it.
+
+## EXP030 (2026-12-29, NSET): no position without a stop (Faisal: "humm thik kor")
+- **Changed:** NS1 (n3), N2 (n5), NS3 (n6b). A refused stop or a timeout after the entry: the real position is checked, kept in the book and stop/close is retried every 20-30 s with a Telegram alert. An exit is booked and its stop cancelled only after BingX shows the position closed, else retried (also NS5). Entries, exits, sizes unchanged.
+- **Test:** 39 offline cases with fake BingX replies (13 per engine), all right. Not seen on a real refused stop yet.
+- NP1 (EXP029) stays on paper. **Next:** a new edge.

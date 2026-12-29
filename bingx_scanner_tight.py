@@ -16449,6 +16449,189 @@ def nx_manage():
     _ns5_prev_manage()
 
 
+# ============================================================================
+# 2026-12-29 (Faisal, EXP030): no position without a stop in NS1 (n3), N2 (n5) and NS3 (n6b). Entries, exits and sizes unchanged.
+# (1) entry filled but the stop refused / a timeout after the entry: look at the real position; while it is there keep it in the book without
+#     a stop id and retry stop, else market close, every 20-30 s. (2) an exit is booked, and its stop cancelled, only after BingX shows the
+#     position really closed; else the stop stays and the close is retried. NS5 keeps its own ns5_guard for (1) and shares (2).
+# ============================================================================
+SG_KEYS = ("n5", "n6b")
+
+
+def _sg_before():
+    for _ in range(3):
+        m = _positions_map()
+        if m is not None:
+            return m
+        time.sleep(0.5)
+    return None
+
+
+def _sg_book(name, sym, side, before, sure, book):
+    """After a refused stop (sure=True) or an exception (sure=False). book(entry, qty) puts the trade in the engine's own book."""
+    if (before or {}).get((sym, side), 0) > 0 or (before is None and not sure):
+        send_tg(f"🚨 {name} {sym} {side}: এন্ট্রি অর্ডারের ফল জানা যায়নি, BingX-এ দেখে নিন।")
+        return
+    time.sleep(2)
+    pos = _sg_before()
+    q = (pos or {}).get((sym, side), 0)
+    if q <= 0 and (pos is not None or not sure):
+        return                                       # really closed / never opened
+    entry = 0.0
+    try:
+        entry = next((float(p.get("avg") or 0) for p in get_open_positions()
+                      if p["symbol"] == sym and str(p["pos_side"]).upper() == side), 0.0)
+    except Exception as ex:
+        print(f"[STOP GUARD {sym}] avg price: {ex}")
+    book(entry, q)
+    send_tg(f"🚨 {name} {sym} {side} এখনো খোলা, stop নেই। stop বসানো বা বন্ধ করার চেষ্টা বারবার চলছে।")
+
+
+_sg_prev_nx_open = _nx_market_open
+
+
+def _nx_market_open(e, sym, side, sl, tp, risk, extra=None, tp_qty_frac=1.0):
+    if e.get("tag") not in SG_TAGS or not e.get("on"):
+        return _sg_prev_nx_open(e, sym, side, sl, tp, risk, extra, tp_qty_frac)
+    before = _sg_before()
+    try:
+        res = _sg_prev_nx_open(e, sym, side, sl, tp, risk, extra, tp_qty_frac)
+        sure = True
+    except Exception as ex:
+        print(f"[STOP GUARD {e['name']} {sym}] open error: {ex}")
+        res, sure = "error", False
+    if (res == "no stop" or not sure) and sym not in e["open"]:
+        def book(entry, q):
+            px = entry or get_current_price(sym) or sl
+            with NX_LOCK:
+                e["open"][sym] = {"symbol": sym, "side": side, "qty": q, "entry": px, "sl": sl, "tp": tp, "sl_id": None, "tp_id": None,
+                                  "tp_tries": 0, "lev": _nx_lev(e, sym, abs(sl - px) / px), "open_ts": time.time(), "gone": 0,
+                                  "R": abs(sl - px), "sg_entry": True, **(extra or {})}
+            nx_save()
+        _sg_book(e["name"], sym, side, before, sure, book)
+    return res
+
+
+SG_TAGS = tuple(NX[k].get("tag") for k in SG_KEYS)
+_sg_prev_n3_open = n3_open
+
+
+def n3_open(sym, sig, bar_ts):
+    if not N3.get("on"):
+        return _sg_prev_n3_open(sym, sig, bar_ts)
+    before = _sg_before()
+    try:
+        res = _sg_prev_n3_open(sym, sig, bar_ts)
+        sure = True
+    except Exception as ex:
+        print(f"[STOP GUARD N3 {sym}] open error: {ex}")
+        res, sure = "error", False
+    if (res == "no stop" or not sure) and sym not in N3["open"]:
+        r4, r1, _q24, bnote, pre = sig
+
+        def book(entry, q):
+            px = entry or get_current_price(sym) or pre
+            with N3_LOCK:
+                N3["open"][sym] = {"symbol": sym, "side": "SHORT", "qty": q, "entry": px, "sl": px * (1 + N3["stop_pct"]), "sl_id": None,
+                                   "tp": pre if px > pre else px * 0.97, "tp_id": None, "tp_tries": 0, "lev": N3["lev"],
+                                   "open_ts": time.time(), "bar_ts": int(bar_ts),
+                                   "exit_due": (int(bar_ts) + (N3["hold_h"] + 1) * N3_BAR) / 1000.0,
+                                   "r4": r4, "r1": r1, "bnote": bnote, "gone": 0, "sg_entry": True}
+            n3_save()
+        _sg_book("N3", sym, "SHORT", before, sure, book)
+    return res
+
+
+def _sg_guard(name, book, save):
+    """Every trade in the book without a stop id: retry the stop. Refused: market close (at once after a failed entry, after 3 rounds else)."""
+    todo = [(s, t) for s, t in list(book.items()) if not t.get("sl_id")]
+    if not todo:
+        return
+    pos = _positions_map()
+    if pos is None:
+        return
+    for sym, t in todo:
+        try:
+            side = t["side"]
+            q = pos.get((sym, side), 0)
+            if q <= 0:
+                continue                             # the manage loop books it as gone
+            d = 1 if side == "LONG" else -1
+            cs = "SELL" if d == 1 else "BUY"
+            t["qty"] = q
+            px = get_current_price(sym) or t["entry"]
+            beyond = d * (px - t["sl"]) <= 0
+            if not beyond:
+                sid = get_open_orders_for(sym)[0] or place_sl_guarded(sym, cs, side, px_round(sym, t["sl"]), q)
+                if sid:
+                    t.update({"sl_id": sid, "tp_tries": 0, "sg_n": 0})
+                    save()
+                    send_tg(f"✅ {name} {sym}: stop বসেছে @ {px_round(sym, t['sl'])}")
+                    continue
+            t["sg_n"] = t.get("sg_n", 0) + 1
+            if beyond or t.get("sg_entry") or t["sg_n"] >= 3:
+                print(f"[STOP GUARD {name} {sym}] stop refused, market close {q}: {place_market_order(sym, cs, q, side)}")
+        except Exception as ex:
+            print(f"[STOP GUARD {name} {sym}] {ex}")
+
+
+_sg_prev_nx_manage = nx_manage
+_sg_prev_n3_manage = n3_manage
+
+
+def nx_manage():
+    for k in SG_KEYS:
+        _sg_guard(NX[k]["name"], NX[k]["open"], nx_save)
+    _sg_prev_nx_manage()
+
+
+def n3_manage():
+    _sg_guard("N3", N3["open"], n3_save)
+    _sg_prev_n3_manage()
+
+
+def _sg_closed(name, sym, t, reason, pos, save):
+    """Close at market and check it. True = the position is gone and the trade can be booked."""
+    side = t["side"]
+    pos = pos or _positions_map()
+    if pos is not None:
+        left = pos.get((sym, side), 0)
+        if left <= 0:
+            return True
+        qty = min(t["qty"], left) if name == "N3" and t["qty"] > 0 else left
+        try:
+            place_market_order(sym, "SELL" if side == "LONG" else "BUY", qty, side)
+        except Exception as ex:
+            print(f"[STOP GUARD {name} {sym}] close error: {ex}")
+        for _ in range(3):
+            time.sleep(1)
+            now_ = _positions_map()
+            if now_ is not None and now_.get((sym, side), 0) <= left - 0.5 * qty:
+                return True
+    t["exit_due"] = min(t.get("exit_due") or time.time(), time.time())     # retried on the next round
+    if not t.get("sg_exit"):
+        t["sg_exit"] = reason
+        save()
+        send_tg(f"🚨 {name} {sym} {side}: বন্ধ করার অর্ডার কাজ করেনি। stop আগের জায়গায় আছে, আবার চেষ্টা চলছে।")
+    return False
+
+
+_sg_prev_nx_finalize = nx_finalize
+_sg_prev_n3_finalize = n3_finalize
+
+
+def nx_finalize(e, sym, t, reason, pos=None):
+    if reason != "gone" and not _sg_closed(e["name"], sym, t, reason, pos, nx_save):
+        return
+    _sg_prev_nx_finalize(e, sym, t, t.get("sg_exit") or reason, {(sym, t["side"]): 0})
+
+
+def n3_finalize(sym, t, reason, pos=None):
+    if reason != "gone" and not _sg_closed("N3", sym, t, reason, pos, n3_save):
+        return
+    _sg_prev_n3_finalize(sym, t, t.get("sg_exit") or reason, {(sym, "SHORT"): 0})
+
+
 if __name__ == "__main__":
     try:
         _signal.signal(_signal.SIGTERM, _on_sigterm)

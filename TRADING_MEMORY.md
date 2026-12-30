@@ -391,3 +391,13 @@ No bot change. `vm/n_two.py bear 0|1|2` and `bacc`. 15 market events, 4,075 rule
 - **Why it does not pass:** at 1.5 sd BingX last year is -0.04R and at 2.5 sd -0.02R, 12 h instead of 24 h -0.18R. Good at one setting only = probably luck. Win under 50%, only 27 events on BingX last year.
 - **In the account at $2:** $10.55 -> $11.13/wk, falls $474 -> $517. It helped in the short set's bad weeks in 2022 (+$190), hardly elsewhere (+$13 BingX).
 - **Next:** not another alt long in a bear. Look at other markets on BingX (gold, stock indexes) or at shorts that pay in the present market.
+
+## EXP035 (2026-12-30, NSET): 10 trades a day in the present market (Faisal: "ei bazar e shob strategy milai minimum 10 ta trade")
+No bot change. Scripts on branch vm: `n_quiet.py`, `n_clock.py`, `n_count.py`, `n_caps.py`, `n_ns5cap.py`, `n_ns5acct.py`. ZONE and SCALP1M have the same goal: a DAY, not a week.
+- **Where we are:** the live set in BOT's lists since Nov 1: 5.6 a day (NS1 2.7, NS5 v2 2.0, N2 0.5, NS3 0.4, NS4 0.0), +$21.7/wk, middle day 5, 7% of days with 10+. Real life: 3 live entries 12-25..12-28, 7 on 12-29 after the NS1 floor and NS5 v2.
+- **Failed, 5-12% one-hour moves of thin coins (up -> SHORT, down -> LONG), by market state:** 11,520 rules, 1 positive in all five sets and that is NS1's own 12% spike. The smaller spikes that paid since November (n3_floor, no funding) are about 0 with funding.
+- **Failed, by the clock (every 4-48 h, 8 rankings, only BTC under its 200d mean):** 17,280 rules, 36 positive in all four, 0 in every year. Best about +0.02..+0.05R at 1.5-5 a day.
+- **Works a little, NS5 milder signal and more places** (12h < -4%, 24h over the mean > 3%, 12 places, $2 instead of $3; rest unchanged). NS5 alone, last 60 days on BingX 4.1/day 59% 1:1.05 +0.185R, BingX year +0.086R, Binance 2025-26 +0.070R, 2023-24 -0.013R, 2022 +0.050R, 2020-21 +0.010R. In the $177 account, last 60 days: 5.4 -> 7.5 a day, $20.9 -> $22.0/wk, days with 10+ 7% -> 32%, fall $48 -> $59. All sets together $10.61 -> $10.39/wk: more trades, not more money.
+- **Safer version** 5%/5%, 8 places, $3: 6.4 a day, $21.9/wk, all sets $10.98/wk.
+- **Careful:** the last 60 days were looked at when choosing.
+- **Next:** Faisal's yes or no for the milder NS5. Rest of the gap: NP6 basket (SCALP1M), ZONE's single legs, NP5.

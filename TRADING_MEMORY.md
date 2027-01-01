@@ -401,3 +401,15 @@ No bot change. Scripts on branch vm: `n_quiet.py`, `n_clock.py`, `n_count.py`, `
 - **Safer version** 5%/5%, 8 places, $3: 6.4 a day, $21.9/wk, all sets $10.98/wk.
 - **Careful:** the last 60 days were looked at when choosing.
 - **Next:** Faisal's yes or no for the milder NS5. Rest of the gap: NP6 basket (SCALP1M), ZONE's single legs, NP5.
+
+## EXP036 (2027-01-01): NS5 v3, bigger wins than losses, $2 (Faisal's yes)
+- Why: v2 average win $2.5 < average loss $2.8; entries while the coin was still falling earned about nothing.
+- Changed (NS5 only): 12h fall 5-18%, 24h over coin mean 4-40%, last 1h candle green, ATR24 <= 10%, funding paid 8h > -0.6% and 72h > -10%,
+  BingX funding < 0.0004% unless 0.02% above Binance, never 0.03% or more below Binance; stop 1.5 ATR, TP 6 ATR, 96 h, cap 8, risk $2.
+  Same: > 30% alts over 1h EMA50, BTC guard, -$20 brake. Open v2 trades keep their own stop, TP and time.
+- Binance funding: new Supabase edge function `bn-funding` (verify_jwt). If it is unreachable the rule runs on BingX funding only
+  (that variant tested too: 8.6/wk, 51%, 1:1.51, $+5/wk at $2, worst fall $52, brake within 40 trades 26%).
+- Test (BingX live 1h candles 2025-12-21..2026-12-20, real funding, live-like slippage): 9.9/wk, win 52%, 1:1.49, $+6/wk at $2,
+  worst fall $39, brake within 40 trades 10%. Live code vs backtest signals: 777 of 779 the same, 0 extra.
+- Weak spots: 15-20 Dec 2026 (unseen) 2 wins of 10; Binance 2025 win 40%; Binance 2023-24 about zero; BingX volume before 20 Nov 2026 was inflated.
+- Next: first live trades against the backtest (entry price, stop fill); route line "[NS5 ROUTE]" in the log.

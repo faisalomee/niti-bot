@@ -14455,7 +14455,7 @@ def nx_status_lines():
             "n6": "EMA40 pullback SHORT + RK 2h Sell, stop 3 ATR, 50% at 0.75R, TP 4R, ON only breadth > 70%",
             "n7": "deep-dip LONG 1h, stop 8x ATR/2, trail +5%/1.5%, 4 days",
             "n6b": "7-day range breakdown SHORT, stop and TP one box height, 7 days, only while BTC 30d < 0",
-            "ns5": "fading pump SHORT v2, stop 2 ATR, TP 3 ATR, 48h, BTC guard, only while > 30% of alts are over EMA50",
+            "ns5": "fading pump SHORT v3, entry on a green hour, stop 1.5 ATR, TP 6 ATR, 96h, BTC guard, only while > 30% of alts are over EMA50",
             }
     for k, e in NX.items():
         on = "ON" if e["on"] else f"OFF - send /{k}_start"
@@ -15077,8 +15077,51 @@ def ns5_strong(hour_ts):
     return up / n if n >= 50 else None
 
 
+def _ns5_rows(url, params, headers=None):
+    r = requests.get(url, params=params, headers=headers, timeout=12)
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code} {r.text[:60]}")
+    return r.json()
+
+
+def ns5_bx_funding(sym, hour_ts):
+    """(last settled rate up to the bar open, sum paid last 8h, sum paid last 72h) from BingX history. None = unreadable."""
+    try:
+        d = _ns5_rows(BASE_URL + "/openApi/swap/v2/quote/fundingRate", {"symbol": sym, "limit": 100}).get("data") or []
+        # settlement hour of each row, relative to the bar's open hour (0 = at bar open, 1 = now)
+        rows = sorted(((int(x["fundingTime"]) + 60000 - hour_ts) // 3600000, float(x["fundingRate"])) for x in d)
+        old = [r for h, r in rows if -9 <= h <= 0]
+        if not old:
+            return None
+        f8 = sum(r for h, r in rows if -7 < h <= 1)
+        f72 = sum(r for h, r in rows if -71 < h <= 1)
+        return old[-1], f8, f72
+    except Exception as ex:
+        print(f"[NS5 {sym}] BingX funding: {ex}")
+        return None
+
+
+def ns5_bn_funding(sym, hour_ts):
+    """Binance last settled rate up to the bar open, via the Supabase function. None = coin not on Binance or unreachable."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    url = SUPABASE_URL + "/functions/v1/" + NS5_BN_FN
+    for reg in S1_REGIONS:
+        try:
+            j = _ns5_rows(url, {"symbol": sym.replace("-", "")},
+                          {"apikey": SUPABASE_SERVICE_KEY, "Authorization": "Bearer " + SUPABASE_SERVICE_KEY, "x-region": reg})
+            if not isinstance(j, list):
+                raise RuntimeError(str(j)[:60])
+            rows = sorted(((int(x["fundingTime"]) + 60000 - hour_ts) // 3600000, float(x["fundingRate"])) for x in j)
+            old = [r for h, r in rows if -9 <= h <= 0]
+            return old[-1] if old else None
+        except Exception as ex:
+            print(f"[NS5 {sym}] Binance funding via {reg}: {ex}")
+    return None
+
+
 def nx_ntest_scan(hour_ts):
-    """NS5 v2, 2026-12-29 (EXP032). See the NS5 block near the end of the file."""
+    """NS5 v3, 2027-01-01 (EXP036). See the NS5 block near the end of the file."""
     try:
         r24 = {}
         for sym, d in NXC.items():
@@ -15088,6 +15131,12 @@ def nx_ntest_scan(hour_ts):
         if len(r24) < 50:
             print(f"[NS5] hour {when} only {len(r24)} coins, no scan")
             return
+        if not _NS5.get("bn_checked"):          # once after a start: is the Binance funding route alive?
+            _NS5["bn_checked"] = True
+            v = ns5_bn_funding("BTC-USDT", hour_ts)
+            print(f"[NS5 ROUTE] Binance funding {'OK, BTC ' + format(v, '.6f') if v is not None else 'NOT reachable'}")
+            if v is None:
+                send_tg("⚠️ NS5: Binance funding পড়া যাচ্ছে না (bn-funding)। আপাতত শুধু BingX funding দিয়ে চলবে।")
         up = ns5_strong(hour_ts)
         note = f"alts over EMA50 {'n/a' if up is None else f'{up * 100:.0f}%'} (needs > {NS5_ALTS_MIN * 100:.0f}%)"
         NX["ns5"]["last_note"] = f"{when} UTC: {note}"
@@ -15097,21 +15146,35 @@ def nx_ntest_scan(hour_ts):
             return
         mean24 = sum(r24.values()) / len(r24)
         n = opened = 0
-        for sym, x in r24.items():
+        for sym in sorted(r24):
             d = NXC[sym]
-            r12 = d["c"][-1] / d["c"][-13] - 1
-            if not (r12 < -0.06 and x - mean24 > 0.06):
+            c = d["c"]
+            r12 = c[-1] / c[-13] - 1
+            rel = r24[sym] - mean24
+            if not (-0.18 < r12 < -0.05 and 0.04 < rel <= 0.40 and c[-1] > c[-2]):
                 continue
-            f = get_funding_rate(sym)
-            if f is None or f >= 0.000004:
+            if sym.replace("-USDT", "").startswith(NS5_NOT_CRYPTO[:2]) or sym.replace("-USDT", "") in NS5_NOT_CRYPTO:
                 continue
-            trs = [max(d["h"][i] - d["l"][i], abs(d["h"][i] - d["c"][i - 1]), abs(d["l"][i] - d["c"][i - 1])) for i in range(-24, 0)]
+            trs = [max(d["h"][i] - d["l"][i], abs(d["h"][i] - c[i - 1]), abs(d["l"][i] - c[i - 1])) for i in range(-24, 0)]
             atr = sum(trs) / 24.0
+            if not (0.002 < atr / c[-1] <= 0.10):
+                continue
+            bx = ns5_bx_funding(sym, hour_ts)
+            if bx is None:
+                continue
+            last, f8, f72 = bx
+            if not (f8 > -0.006 and f72 > -0.10):
+                continue
+            bn = ns5_bn_funding(sym, hour_ts)
+            gap = None if bn is None else last - bn
+            low = last < 0.000004 and not (gap is not None and gap <= -0.0003)
+            if not (low or (gap is not None and gap > 0.0002)):
+                continue
             px = get_current_price(sym)
             if not px or atr <= 0:
                 continue
             n += 1
-            opened += ns5_try(sym, px, px + 2 * atr, max(px - 3 * atr, px * 0.05), hour_ts) == "opened"
+            opened += ns5_try(sym, px, px + NS5_SL_ATR * atr, max(px - NS5_TP_ATR * atr, px * 0.05), hour_ts) == "opened"
         print(f"[NS5] hour {when} scanned {len(r24)}, {note}, signals {n}, opened {opened}")
         why_funnel("NS5", hour_ts, [("coins", len(r24)), ("signals", n), ("opened", opened)], note)
     except Exception as ex:
@@ -16368,15 +16431,20 @@ def _n_handle_cmd(text):
 # > +4.561%, funding < 0.0004%; stop 3 x ATR24, TP 6 x ATR24, max 24 h, 4 trades at most. Size: $3 at the stop (paper had $20 notional, about $2.3).
 # Paper 12-20..12-28: 35 closed, 63% win, +$24.04 (one trade +$8.55). BingX backtest 59% win, +$3.89/wk at $20 notional; Binance 2024 negative.
 # Own brake: once the realised NS5 result reaches -$20 no new NS5 trade is opened (open ones run on). Raise NS5_MAX_LOSS to go on.
-# 2026-12-29 v2 (Faisal: "ns5 k fix kor", EXP032): v1 lost on Binance 2020-24 and earned about nothing after funding. Cause: in a weak alt market the
-# short coin bounces with everything. Now: 12h < -6%, 24h over the coin mean > 6%, funding < 0.0004%, only while > 30% of coins are over their
-# 1h EMA50; stop 2 x ATR24, TP 3 x ATR24, 48 h, BTC guard. vm/ns5_final.py, all costs and real funding, $3 risk, cap 4, trades/wk, win, $/wk:
-# BingX last year 6.1 60% +2.73; Binance 2025-26 10.2 59% +2.66; 2023-24 2.3 56% +0.43; 2022 1.7 66% +1.32; 2020-21 0.6 54% +0.16.
+# 2027-01-01 v3 (Faisal, EXP036): v2's average win was smaller than its average loss and it entered while the coin was still falling.
+# Now: 12h fall 5-18%, 24h over the coin mean 4-40%, last 1h candle green, ATR24 <= 10%, funding paid by shorts not over 0.6% in 8h / 10% in 72h,
+# BingX funding < 0.0004% unless 0.02% above Binance, never 0.03% or more below Binance; > 30% of alts over 1h EMA50. Stop 1.5 ATR, TP 6 ATR,
+# 96 h, BTC guard, cap 8, $2. BingX live candles 12-2025..12-2026 with real funding and live-like slippage: 9.9/wk, win 52%, win:loss 1:1.49,
+# $+6/wk at $2, worst fall $39 (v2 same test: 11.6/wk, 56%, 1:0.91). 15-20 Dec 2026 (unseen): 2 wins of 10.
 NS5_ALTS_MIN = 0.30
-NS5_HOLD_H = 48
+NS5_HOLD_H = 96
 NS5_MAX_LOSS = -20.0
-NX["ns5"] = {"tag": "nxs5", "name": "NS5", "on": AUTO_RESUME_ON_START, "risk": 3.0, "risk_pct": 0.015, "reserve": 17.0, "lev": 10,
-             "max_concurrent": 4, "open": {}, "last_note": ""}
+NS5_SL_ATR, NS5_TP_ATR = 1.5, 6.0
+NS5_BN_FN = "bn-funding"           # Supabase edge function (Binance funding history; Binance blocks Render)
+NS5_NOT_CRYPTO = ("XAU", "XAG", "PAXG", "XAUT", "XPT", "XPD", "TRUMPSOL", "BZ", "CL", "NATGAS", "COPPER", "USDC", "FDUSD",
+                  "TUSD", "BUSD", "USDE", "USD1", "EUR", "BTCDOM")
+NX["ns5"] = {"tag": "nxs5", "name": "NS5", "on": AUTO_RESUME_ON_START, "risk": 2.0, "risk_pct": 0.015, "reserve": 17.0, "lev": 10,
+             "max_concurrent": 8, "open": {}, "last_note": ""}
 _NS5 = {"halt_msg": False, "naked_msg": {}}
 
 
@@ -16410,7 +16478,7 @@ def ns5_try(sym, px, sl, tp, hour_ts):
     x = {"exit_due": time.time() + NS5_HOLD_H * 3600, "bar_ts": hour_ts}
     _load_price_prec()
     mq = float(symbol_min_qty.get(sym, 0) or 0)
-    if mq * (sl - px) > 1.2 * e["risk"]:            # nx_min_qty may raise the size up to 12% of the account; NS5 stays at $3
+    if mq * (sl - px) > 1.2 * e["risk"]:            # nx_min_qty may raise the size up to 12% of the account; NS5 stays at its own risk
         why("NS5", sym, f"signal not opened: BingX minimum order would risk ${mq * (sl - px):.2f}")
         return "min order too big"
     before = _positions_map()

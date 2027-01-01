@@ -413,3 +413,8 @@ No bot change. Scripts on branch vm: `n_quiet.py`, `n_clock.py`, `n_count.py`, `
   worst fall $39, brake within 40 trades 10%. Live code vs backtest signals: 777 of 779 the same, 0 extra.
 - Weak spots: 15-20 Dec 2026 (unseen) 2 wins of 10; Binance 2025 win 40%; Binance 2023-24 about zero; BingX volume before 20 Nov 2026 was inflated.
 - Next: first live trades against the backtest (entry price, stop fill); route line "[NS5 ROUTE]" in the log.
+
+### EXP036 follow-up (2027-01-01): state saving fix
+- Cause: one Supabase HTTP 500 (2026-12-31 07:56 UTC) made state_put stop saving until restart, so the restart loaded stale books.
+- Fix: 408/429/5xx on save are retried; PROVE-USDT and CLAWDE-USDT (NS5 v2, 48h) put back into the NS5 book at startup.
+- Next: confirm after deploy that both show in nx_books.ns5.open.

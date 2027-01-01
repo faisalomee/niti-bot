@@ -9050,6 +9050,11 @@ def state_put(key, value):
                 _state_info["ok"] = True
                 _state_dirty.discard(key)
                 return True
+            if r.status_code >= 500 or r.status_code in (408, 429):
+                # 2027-01-01: one HTTP 500 used to switch saving off until the next restart; now it is retried
+                _state_dirty.add(key)
+                print(f"[STATE PUT {key}] HTTP {r.status_code} - will retry")
+                return False
             _state_info["ok"] = False
             _state_info["err"] = f"HTTP {r.status_code} {r.text[:120]}"
             print(f"[STATE PUT {key}] {_state_info['err']}")
@@ -13397,6 +13402,25 @@ def nx_load():
                     print(f"[NX] JOE-USDT put back into the N7 book (stop {sp}, order {sid})")
     except Exception as ex:
         print(f"[NX JOE] {ex}")
+    try:                                    # 2027-01-01: two NS5 shorts opened while saving was off (HTTP 500) - put them back
+        lost = {"PROVE-USDT": (230.92, 0.1131, 0.12599, 0.09351, 5, 1798722060.0),
+                "CLAWDE-USDT": (14778, 0.001156, 0.00137, 0.0008625, 3, 1798754460.0)}
+        want = {s_: v for s_, v in lost.items() if s_ not in NX["ns5"]["open"] and time.time() < v[5] + 49 * 3600}
+        for p in (get_open_positions() if want else []):
+            v = want.get(p["symbol"])
+            if not v or p["pos_side"] != "SHORT" or p["cross"] or abs(p["amt"] / v[0] - 1) > 0.005 or abs(p["avg"] / v[1] - 1) > 0.005:
+                continue
+            sym = p["symbol"]
+            sid, sp, tid, _tp = get_open_orders_for(sym)
+            with NX_LOCK:
+                NX["ns5"]["open"][sym] = {
+                    "symbol": sym, "side": "SHORT", "qty": p["amt"], "entry": p["avg"], "sl": sp or v[2], "tp": v[3],
+                    "sl_id": sid, "tp_id": tid, "tp_tries": 0, "lev": int(p["lev"] or v[4]), "open_ts": v[5], "gone": 0,
+                    "R": abs(v[2] - v[1]), "exit_due": v[5] + 48 * 3600, "bar_ts": int(v[5] // 3600) * 3600000 - 3600000}
+            nx_save()
+            print(f"[NS5] {sym} put back into the NS5 book (stop {sid}, tp {tid})")
+    except Exception as ex:
+        print(f"[NS5 PUT BACK] {ex}")
     print("[NX] state loaded: " + ", ".join(f"{e['name']} open {len(e['open'])}" for e in NX.values()))
 
 

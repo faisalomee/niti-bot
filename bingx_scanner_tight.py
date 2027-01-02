@@ -16773,7 +16773,7 @@ NS3_SL_X, NS3_TP_X, NS3_HOLD_H, NS3_CAP, NS3_COOL_H = 0.6, 2.0, 336, 20, 8
 NS3_BTC7_OFF = 0.03
 NX["n5"].update({"risk": 2.0, "max_concurrent": 2 * N2_SIDE_CAP, "cool": {}, "watch": {}})
 NX["n6b"].update({"risk": 2.0, "max_concurrent": NS3_CAP, "cool": {}})
-_N23 = {"btc": {}, "uni": {}, "fund": {}}
+_N23 = {"btc": {}, "uni": {}, "fund": {}, "seed": {}}
 
 
 def _n23_when(h_):
@@ -16799,7 +16799,7 @@ def n23_btc_load(hour_ts):
         if not b or (max(b) - min(b)) // NX_H1 < N23_BTC_H:
             end = min(b) - 1 if b else None
             for _ in range(6):
-                rows = _nx_bars("BTC-USDT", "1h", 1440, NX_H1, end_time=end)
+                rows = _nx_bars("BTC-USDT", "1h", 1000, NX_H1, end_time=end)
                 rows = [x for x in rows if x[0] not in b]
                 if not rows:
                     break
@@ -16889,21 +16889,83 @@ def _n23_coins(h_):
     return sorted(out, key=lambda x: x[0])
 
 
+def _n23_seed_use(sym, d):
+    """(EMA800 correction at the first cached bar, number of older bars). BingX gives 1,000 candles a call, so an EMA800 that starts at the first of
+    them is still 8% off; the tests used the whole history. The older candles come from n23_seed_step."""
+    if "fix" not in d and len(d["t"]) == d["n"] and d["t"]:
+        s = _N23["seed"].get(sym)
+        old = [x for x in s[0] if x[0] < d["t"][0]] if s else []
+        if old and d["t"][0] - old[-1][0] <= 24 * NX_H1:
+            d["fix"] = (1 - 2.0 / 801) * (old[-1][1] - d["c"][0])
+            d["older"] = s[1] - (len(s[0]) - len(old))
+        elif s and not s[0] and (len(d["t"]) < 990 or s[2] >= 12):
+            d["fix"], d["older"] = 0.0, 0                     # a new coin: nothing older exists
+        if "fix" in d:
+            _N23["seed"].pop(sym, None)
+    return d.get("fix", 0.0), d.get("older", 0)
+
+
+def n23_seed_step():
+    """Loads up to 2,000 older 1h candles for every coin that has none yet (background, once per coin after a start). Returns how many were loaded."""
+    want = {}
+    if NXC:
+        for sym, d in list(NXC.items()):
+            if "fix" not in d and d["t"] and len(d["t"]) == d["n"]:
+                _n23_seed_use(sym, d)
+                if "fix" not in d:
+                    want[sym] = d["t"][0] - 1
+    else:                                                     # before the first hour: the cache will start about 1,000 h back
+        end = (int(time.time() * 1000) // NX_H1 - 900) * NX_H1
+        for sym, t in _ticker_map().items():
+            if _clean_symbol(sym) and _coin_base(sym) != "BTC" and float(t.get("quoteVolume", 0) or 0) >= 2e5 and sym not in _N23["seed"]:
+                want[sym] = end
+    n = 0
+    for sym in sorted(want):
+        while api_backoff_active() or time.time() % 3600 < 240:    # the first 4 minutes of the hour belong to the scans
+            time.sleep(20)
+        try:
+            p1 = _nx_bars(sym, "1h", 1000, NX_H1, end_time=want[sym])
+            time.sleep(N_REQ_PAUSE)
+            p0 = _nx_bars(sym, "1h", 1000, NX_H1, end_time=p1[0][0] - 1) if len(p1) >= 990 else []
+            time.sleep(N_REQ_PAUSE)
+            rows = [x for x in p0 + p1 if x[0] <= want[sym]]
+            em = _nx_ema([x[4] for x in rows], 800)
+            _N23["seed"][sym] = ([(x[0], y) for x, y in zip(rows, em)][-200:], len(rows), (_N23["seed"].get(sym) or (0, 0, 0))[2] + 1)
+            n += 1
+        except Exception as ex:
+            print(f"[N2 SEED {sym}] {ex}")
+    return n
+
+
+def n23_seed_loop():
+    time.sleep(60)
+    while True:
+        try:
+            n = n23_seed_step()
+            if n:
+                print(f"[N2/NS3] older candles loaded for {n} coins (EMA800 as in the tests)")
+        except Exception as ex:
+            print(f"[N2 SEED] {ex}")
+        time.sleep(300)
+
+
 def n23_breadth(h_):
     """(share under EMA800, share over EMA50, liquid coins) for N2; shares are None under 20 coins"""
     liq, below, above = [], 0, 0
     a = 2.0 / 801
     for sym, d, i in _n23_coins(h_):
         last = len(d["t"]) - 1
-        if d["n"] - (last - i) < 200 or sum(d["qv"][_bisect_left(d["t"], h_ - 168 * NX_H1):i]) / 7.0 < N2_MIN_QV:
+        fix, older = _n23_seed_use(sym, d)
+        seen = d["n"] - (last - i) + older                    # 1h bars this coin has up to this hour
+        if seen < 200 or sum(d["qv"][_bisect_left(d["t"], h_ - 168 * NX_H1):i]) / 7.0 < N2_MIN_QV:
             continue
         liq.append((sym, d, i))
         c = d["c"]
-        if d["n"] - (last - i) >= 800:
+        if seen >= 800:
             e = d["ema"]
             for k in range(last, i, -1):                     # walk the stored EMA back to this bar
                 e = (e - a * c[k]) / (1 - a)
-            below += c[i] < e
+            below += c[i] < e + fix * (1 - a) ** (d["n"] - 1 - (last - i))
         cs = c[max(0, i - 599):i + 1]
         e50 = cs[0]
         for x in cs[1:]:
@@ -17390,6 +17452,7 @@ if __name__ == "__main__":
     Thread(target=n3_loop,                  daemon=True).start()   # N3 = thin-coin fake-spike short, 1h
     Thread(target=n4_loop,                  daemon=True).start()   # N4 = funding-farmer short after settlement
     Thread(target=nx_loop,                  daemon=True).start()   # 2026-12-06 N1 (new), N5, N6, N7 + breadth
+    Thread(target=n23_seed_loop,            daemon=True).start()   # 2027-01-02 older candles for the EMA800 share of N2
     Thread(target=paper_loop,               daemon=True).start()   # T-series paper fills / exits
     Thread(target=state_retry_loop,         daemon=True).start()   # 2026-12-24 failed state saves are sent again
     Thread(target=ns4_loop,                 daemon=True).start()   # 2026-12-26 watches NS4 = B10 on the VM

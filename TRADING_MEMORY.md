@@ -440,3 +440,10 @@ No bot change. Scripts on branch vm: `n_quiet.py`, `n_clock.py`, `n_count.py`, `
 - Weak spots: slowly rising markets like 2021 and 2023; signals come in clusters; about 1 week in 5 has none. With BTC about 30% under its 200-day mean
   both take no new short now.
 - Next: compare the first live trades with the tested entry, stop and target. Way back: commit 443852a.
+
+### EXP037 follow-up (2027-01-02): EMA800 share of N2 right after a restart
+- Found in the first live log: BingX gives 1,000 candles a call (1,440 asked), so an EMA800 that starts there is 8% off. On old data the share of
+  coins under EMA800 was off by 2 points on average and 6% of the N2 signals could fall on the wrong side of the 45 / 55 / 92% limits after a restart.
+- Fix: a background thread loads up to 2,000 older candles per coin once after a start (`n23_seed_step`), used only by N2. Replays that get 1,000
+  candles a call now give the same signals as the full history (four periods, 607 of 607; without the fix 50 of 204 missing in September 2026).
+- Rules, sizes, NS1, NS4 and NS5 unchanged.

@@ -418,3 +418,25 @@ No bot change. Scripts on branch vm: `n_quiet.py`, `n_clock.py`, `n_count.py`, `
 - Cause: one Supabase HTTP 500 (2026-12-31 07:56 UTC) made state_put stop saving until restart, so the restart loaded stale books.
 - Fix: 408/429/5xx on save are retried; PROVE-USDT and CLAWDE-USDT (NS5 v2, 48h) put back into the NS5 book at startup.
 - Next: confirm after deploy that both show in nx_books.ns5.open.
+
+## EXP037 (2027-01-02): new N2 and new NS3 live, $2 each (Faisal: "n3 & n2 code lilhe live kore dau")
+- Why: old N2 average win about equal to its average loss (stop too far away), old NS3 only 1 to 2 trades a week.
+- Names: N2 = engine n5 (N5), NS3 = engine n6b (N6B). NS1 (N3), NS4, NS5 unchanged. Both are scanned every hour by `n23_scan`, before the other engines.
+- N2 now: 4h bars rebuilt every hour from 1h bars, box 30 bars (was 40), coin volume >= $200k a day (was $1M), at least 2 coins and 1.5% of the liquid
+  coins break the same way in the same hour, BTC over 0.5% / 1% (or ETH 0.75% / 1.5%) the same way in 4h / 24h, longs only with BTC over +5% in 72h,
+  24h pause per coin and side, stop 0.4 x the old distance, target 5 x the stop (was 2R), 240h, 8 open a side. Same: box <= 30%, EMA50 and EMA800 shares.
+- NS3 now: SHORT when a top-220 coin closes under its 168h box (box <= 20%) after paying funding over 72h, BTC under -1% in 4h and 24h and not over +3%
+  in 7 days, 8h pause per coin, stop 0.6 box, target 2 boxes, 336h, 20 open. All new NS3 trades close when BTC is over +3% in 7 days.
+- Both: no new short while yesterday's BTC close is more than 28% under its 200-day mean, or while BTC is restless (336h volatility over 1.25 x its
+  90-day median) and 40% of the coins were washed out in the last 24h. At most 5 new an hour a side together, N2 first, names in order. Missing data =
+  no new trade that hour. BingX minimum order may raise the risk to $3, not more. Trades of the old rules keep their own stop, target and time.
+- Tests (BingX 1h candles, fees, funding, slippage), rules alone: N2 last year 13.2/wk 56% 1:2.01, mid 2024-2025 14.3/wk 59% 1:2.03, Binance 2022-26
+  55-64%, 2020-21 loses (PF 0.82). NS3 last year 15.8/wk 52% 1:2.18, 2025 14.5/wk 55% 1:2.17, Binance 2023 loses (29% win).
+- $200 account with NS1, NS4, NS5 as live: last year +$25.5/wk, worst fall $88 (before +$16.7 / $68); 2025 +$26.3 / $128 (before +$15.8 / $94).
+  N2 and NS3 together 10.2 trades a week, 51-54% win, 1:2.1-2.2. Expect about 50% win live.
+- Code check: the bot's own functions run over every hour of 2025-12-21..2026-12-14 give 1,243 of 1,248 tested N2 signals and 2,272 of 2,288 NS3
+  signals, same stops and targets; 8 months of 2025 give 771 of 772 and 699 of 701. 37 tests of order, limits, restart and failures on a fake exchange passed. NS5 and the paper engines gave the same
+  log lines in the old and the new file.
+- Weak spots: slowly rising markets like 2021 and 2023; signals come in clusters; about 1 week in 5 has none. With BTC about 30% under its 200-day mean
+  both take no new short now.
+- Next: compare the first live trades with the tested entry, stop and target. Way back: commit 443852a.

@@ -14407,6 +14407,10 @@ def nx_loop():
                     nx_breadth(hour_ts)
                     NX_STATE["done_hour"] = hour_ts
                     nx_btc_guard(hour_ts)
+                    try:                                       # 2027-01-02: new N2 + NS3, first orders of the hour
+                        n23_scan(hour_ts)
+                    except Exception as ex:
+                        print(f"[N2/NS3 SCAN] {ex}")
                     try:
                         nx_auto_switch_shadow(hour_ts)
                     except Exception as _e:
@@ -14416,14 +14420,7 @@ def nx_loop():
                             fn(hour_ts)
                         except Exception as ex:
                             print(f"[NX SCAN {fn.__name__}] {ex}")
-                    bar4 = (hour_ts + NX_H1) - NX_H4
-                    if (hour_ts + NX_H1) % NX_H4 == 0 and NX_STATE["done_4h"] != bar4:
-                        NX_STATE["done_4h"] = bar4
-                        try:
-                            nx_n5_scan(bar4)
-                        except Exception as ex:
-                            print(f"[NX N5 SCAN] {ex}")
-                    nx_save()
+                    nx_save()                                  # 2027-01-02: the old 4h N2 scan (nx_n5_scan) is replaced by n23_scan
                     why_save()
             if time.time() - last_man >= 20:
                 nx_n5_pending()
@@ -14475,10 +14472,10 @@ def nx_status_lines():
     out = [f"Breadth: {NXB['note']} | account: margin in use ${nx_margin_used():.0f} / ${nx_cap():.0f}",
            nx_capitulation()[1]]
     desc = {"n1": "funding squeeze SHORT 1h v3 (paper), stop 5 ATR, TP 2R, 168h, weak-alt gate",
-            "n5": "4h AMD v4, market entry after the expansion close, TP 2R, 10 days",
+            "n5": "new N2 2027-01-02: 4h trap and break read every hour, stop 0.4x the old one, TP 5R, 10 days, 8 a side",
             "n6": "EMA40 pullback SHORT + RK 2h Sell, stop 3 ATR, 50% at 0.75R, TP 4R, ON only breadth > 70%",
             "n7": "deep-dip LONG 1h, stop 8x ATR/2, trail +5%/1.5%, 4 days",
-            "n6b": "7-day range breakdown SHORT, stop and TP one box height, 7 days, only while BTC 30d < 0",
+            "n6b": "new NS3 2027-01-02: 168h box breakdown SHORT, stop 0.6 box, TP 2 boxes, 14 days, only while BTC falls",
             "ns5": "fading pump SHORT v3, entry on a green hour, stop 1.5 ATR, TP 6 ATR, 96h, BTC guard, only while > 30% of alts are over EMA50",
             }
     for k, e in NX.items():
@@ -16084,13 +16081,7 @@ _n6b_prev_ntest = nx_ntest_scan
 
 
 def nx_ntest_scan(hour_ts):
-    try:
-        _n6b_prev_ntest(hour_ts)
-    finally:
-        try:
-            n6b_scan(hour_ts)
-        except Exception as ex:
-            print(f"[N6B SCAN] {ex}")
+    _n6b_prev_ntest(hour_ts)                                   # 2027-01-02: the old NS3 scan (n6b_scan) is replaced by n23_scan
 
 
 _nv_prev_n5 = nx_n5_scan
@@ -16752,6 +16743,549 @@ def n3_finalize(sym, t, reason, pos=None):
     if reason != "gone" and not _sg_closed("N3", sym, t, reason, pos, n3_save):
         return
     _sg_prev_n3_finalize(sym, t, t.get("sg_exit") or reason, {(sym, "SHORT"): 0})
+
+
+# ============================================================================
+# 2027-01-02 (Faisal, EXP037: "n3 & n2 code lilhe live kore dau")  New N2 (engine n5) and new NS3 (engine n6b). $2 at the stop each.
+# Both are scanned every hour, before the other engines. Rule pages: nseries-check/n2-live-spec.md and ns3-live-spec.md.
+# N2: 4h bars rebuilt every hour from the 1h bars (counted back from the bar that just closed), box 30 bars, trap and break as before, coin volume
+#     >= $200k a day, over-EMA50 share < 20% or > 80%, under-EMA800 share < 45% (long) / 55-92% (short), at least 2 coins and 1.5% of the liquid
+#     coins break the same way in the same hour, one signal per coin and side in 24 h, BTC (or ETH) moving the same way over 4 h and 24 h, longs only
+#     with BTC over +5% in 72 h. Stop 0.4 x the old distance, target 5 x the stop, 240 h, 8 open per side.
+# NS3: SHORT when a top-220 coin closes under its 168 h box (box <= 20%) while it paid funding over 72 h and BTC is under -1% over 4 h and 24 h and
+#     not over +3% in 7 days. Stop 0.6 box, target 2 boxes, 336 h, 8 h pause per coin, 20 open, all closed when BTC is over +3% in 7 days.
+# New shorts of both stop while yesterday's BTC close is more than 28% under its 200-day mean, or while BTC is restless and the coins are washed out.
+# Shared: N2 first, then NS3, coin names in order, at most 5 new per hour and side. Missing data = no new trade that hour.
+# Trades opened by the old rules keep their own stop, target and time; they count in the limits.
+# ============================================================================
+from bisect import bisect_left as _bisect_left
+
+N23_VER = 2                      # marks trades opened by these rules
+N23_PER_HOUR = 5                 # new trades per hour and side, both engines together
+N23_LATE_MIN = 15                # an hour that is scanned later than this only updates the pauses, no orders
+N23_MIN_BUMP = 1.5               # BingX minimum order may raise the risk to 1.5 x $2, not more
+N23_BTC_H = 4900                 # hours of BTC kept (200 days + today)
+N23_RQ, N23_WASH, N23_D200 = 1.25, 0.40, -0.28
+N2_MIN_QV, N2_BOX, N2_BARS, N2_LOOK = 2e5, 30, 220, 200
+N2_SL_X, N2_TP_X, N2_HOLD_H, N2_SIDE_CAP, N2_COOL_H = 0.4, 5.0, 240, 8, 24
+NS3_TOP, NS3_BOX, NS3_BOX_MAX = 220, 168, 0.20
+NS3_SL_X, NS3_TP_X, NS3_HOLD_H, NS3_CAP, NS3_COOL_H = 0.6, 2.0, 336, 20, 8
+NS3_BTC7_OFF = 0.03
+NX["n5"].update({"risk": 2.0, "max_concurrent": 2 * N2_SIDE_CAP, "cool": {}, "watch": {}})
+NX["n6b"].update({"risk": 2.0, "max_concurrent": NS3_CAP, "cool": {}})
+_N23 = {"btc": {}, "uni": {}, "fund": {}}
+
+
+def _n23_when(h_):
+    return datetime.fromtimestamp((h_ + NX_H1) / 1000, timezone.utc).strftime('%m-%d %H:%M')
+
+
+def _n23_pct(x, dec=1):
+    return "n/a" if x is None else f"{x * 100:+.{dec}f}%"
+
+
+# ---- BTC / ETH
+def n23_btc_load(hour_ts):
+    """BTC 1h closes up to the bar that opened at hour_ts, 200+ days kept in memory."""
+    b = _N23["btc"]
+    try:
+        if b and hour_ts > max(b):
+            gap = (hour_ts - max(b)) // NX_H1
+            rows = _nx_bars("BTC-USDT", "1h", min(1440, gap + 3), NX_H1)
+            if rows and rows[0][0] > max(b) + NX_H1:
+                b.clear()                                     # a hole: load everything again below
+            for x in rows:
+                b[x[0]] = x[4]
+        if not b or (max(b) - min(b)) // NX_H1 < N23_BTC_H:
+            end = min(b) - 1 if b else None
+            for _ in range(6):
+                rows = _nx_bars("BTC-USDT", "1h", 1440, NX_H1, end_time=end)
+                rows = [x for x in rows if x[0] not in b]
+                if not rows:
+                    break
+                for x in rows:
+                    b[x[0]] = x[4]
+                if (max(b) - min(b)) // NX_H1 >= N23_BTC_H:
+                    break
+                end = min(b) - 1
+                time.sleep(N_REQ_PAUSE)
+        for t in [t for t in b if t < hour_ts - (N23_BTC_H + 1400) * NX_H1]:
+            b.pop(t, None)
+    except Exception as ex:
+        print(f"[N2/NS3 BTC] {ex}")
+    return hour_ts in b
+
+
+def n23_btc_state(h_):
+    """BTC 4h / 24h / 72h / 7d moves, distance of yesterday's close from the 200-day mean and restlessness at the close of bar h_.
+    Returns (dict, None) or (None, why it is not usable)."""
+    b = _N23["btc"]
+    if h_ not in b:
+        return None, "BTC candle of this hour missing"
+    need, c, last, miss = 2160 + 336, [], None, 0
+    for t in range(h_ - (need - 1) * NX_H1, h_ + 1, NX_H1):
+        x = b.get(t)
+        if x is None:
+            miss += 1
+            x = last
+        if x is None or miss > 24:
+            return None, "BTC 1h history incomplete"
+        c.append(x)
+        last = x
+    r = [math.log(c[i] / c[i - 1]) for i in range(1, len(c))]
+    sd, s1, s2 = [], 0.0, 0.0
+    for i, x in enumerate(r):
+        s1 += x
+        s2 += x * x
+        if i >= 336:
+            s1 -= r[i - 336]
+            s2 -= r[i - 336] ** 2
+        if i >= 335:
+            sd.append(math.sqrt(max(s2 - s1 * s1 / 336.0, 0.0) / 335.0))
+    med = _stats.median(sd)
+    day = h_ // 86400000
+    dc = []
+    for d in range(day - 200, day):
+        x = next((b[d * 86400000 + k * NX_H1] for k in range(23, -1, -1) if d * 86400000 + k * NX_H1 in b), None)
+        if x is not None:
+            dc.append((d, x))
+    if len(dc) < 195 or dc[-1][0] != day - 1:
+        return None, "BTC 200-day history incomplete"
+    return {"b4": c[-1] / c[-5] - 1, "b24": c[-1] / c[-25] - 1, "b72": c[-1] / c[-73] - 1, "b168": c[-1] / c[-169] - 1,
+            "rq": sd[-1] / med if med > 0 else 9.9, "d200": dc[-1][1] / (sum(x for _d, x in dc) / len(dc)) - 1}, None
+
+
+def n23_eth(h_):
+    d = NXC.get("ETH-USDT")
+    i, j, k = [None if d is None else _n23_idx(d, x) for x in (h_, h_ - 4 * NX_H1, h_ - 24 * NX_H1)]
+    if None in (i, j, k):
+        return None
+    c = d["c"]
+    return c[i] / c[j] - 1, c[i] / c[k] - 1
+
+
+# ---- coins at one hour (works for past hours too, so a restart can rebuild the pauses from the candles)
+def _n23_idx(d, h_):
+    """position of the bar that opened at h_, None if the coin has none"""
+    T = d["t"]
+    if not T or h_ > T[-1] or h_ < T[0]:
+        return None
+    k = len(T) - 1 - int((T[-1] - h_) // NX_H1)
+    if 0 <= k and T[k] == h_:
+        return k
+    k = _bisect_left(T, h_)
+    return k if k < len(T) and T[k] == h_ else None
+
+
+def _n23_coins(h_):
+    """[(coin, its bars, position)] of the crypto coins with a bar at h_ and $200k+ in the last 24 h"""
+    out = []
+    for sym, d in list(NXC.items()):
+        if sym.replace("-USDT", "") in NS5_NOT_CRYPTO or _coin_base(sym) == "BTC":
+            continue
+        i = _n23_idx(d, h_)
+        if i is not None and sum(d["qv"][_bisect_left(d["t"], h_ - 23 * NX_H1):i + 1]) >= 2e5:
+            out.append((sym, d, i))
+    return sorted(out, key=lambda x: x[0])
+
+
+def n23_breadth(h_):
+    """(share under EMA800, share over EMA50, liquid coins) for N2; shares are None under 20 coins"""
+    liq, below, above = [], 0, 0
+    a = 2.0 / 801
+    for sym, d, i in _n23_coins(h_):
+        last = len(d["t"]) - 1
+        if d["n"] - (last - i) < 200 or sum(d["qv"][_bisect_left(d["t"], h_ - 168 * NX_H1):i]) / 7.0 < N2_MIN_QV:
+            continue
+        liq.append((sym, d, i))
+        c = d["c"]
+        if d["n"] - (last - i) >= 800:
+            e = d["ema"]
+            for k in range(last, i, -1):                     # walk the stored EMA back to this bar
+                e = (e - a * c[k]) / (1 - a)
+            below += c[i] < e
+        cs = c[max(0, i - 599):i + 1]
+        e50 = cs[0]
+        for x in cs[1:]:
+            e50 += (x - e50) * 2.0 / 51
+        above += c[i] > e50
+    n = len(liq)
+    return (below / n, above / n, liq) if n >= 20 else (None, None, liq)
+
+
+def n23_universe(h_):
+    """(share of the 220 most traded coins that close under their own 168 h low, [(coin, close, box height)] of those coins)"""
+    if h_ in _N23["uni"]:
+        return _N23["uni"][h_]
+    rows = []
+    for sym, d, i in _n23_coins(h_):
+        j = _bisect_left(d["t"], h_ - NS3_BOX * NX_H1)
+        q = sum(d["qv"][j:i])
+        if q > 0:
+            rows.append((-q, sym, d, i, j))
+    rows = sorted(rows, key=lambda x: x[:2])[:NS3_TOP]
+    low = []
+    for _q, sym, d, i, j in rows:
+        if i - j == NS3_BOX:
+            lo = min(d["l"][j:i])
+            if lo > 0 and d["c"][i] < lo:
+                low.append((sym, d["c"][i], max(d["h"][j:i]) / lo - 1))
+    res = (len(low) / len(rows) if len(rows) >= 50 else None, sorted(low))
+    _N23["uni"][h_] = res
+    for t in [t for t in _N23["uni"] if t < h_ - 80 * NX_H1]:
+        _N23["uni"].pop(t, None)
+    return res
+
+
+def n23_wash(h_):
+    """highest washed-out share of the last 24 hours, None if an hour is unknown"""
+    x = [n23_universe(h_ - k * NX_H1)[0] for k in range(23, -1, -1)]
+    return None if None in x else max(x)
+
+
+def n23_short_block(st, wash):
+    """reason why both engines take no new short now, else None"""
+    if st["d200"] < N23_D200:
+        return f"BTC {_n23_pct(st['d200'])} from its 200-day mean (limit {N23_D200 * 100:.0f}%)"
+    if st["rq"] > N23_RQ:
+        if wash is None:
+            return "washed-out share unknown while BTC is restless"
+        if wash >= N23_WASH:
+            return f"BTC restless ({st['rq']:.2f}x) and {wash * 100:.0f}% of the coins washed out"
+    return None
+
+
+# ---- N2
+def _n23_bars4(d, i, h_):
+    """highs, lows, closes of the last 220 4h bars that end with the 1h bar h_; None where candles are missing"""
+    T, H, L, C = d["t"], d["h"], d["l"], d["c"]
+    n = 4 * N2_BARS
+    if i >= n - 1 and T[i - n + 1] == h_ - (n - 1) * NX_H1:
+        a = i - n + 1
+        return ([max(H[k:k + 4]) for k in range(a, i + 1, 4)], [min(L[k:k + 4]) for k in range(a, i + 1, 4)], C[a + 3:i + 1:4], True)
+    hh, ll, cc = [None] * N2_BARS, [None] * N2_BARS, [None] * N2_BARS
+    for k in range(i, -1, -1):
+        back = int((h_ - T[k]) // NX_H1)
+        if back >= n:
+            break
+        g = N2_BARS - 1 - back // 4
+        hh[g] = H[k] if hh[g] is None else max(hh[g], H[k])
+        ll[g] = L[k] if ll[g] is None else min(ll[g], L[k])
+        if back % 4 == 0:
+            cc[g] = C[k]
+    a = next((g for g in range(N2_BARS) if hh[g] is not None), N2_BARS)
+    hh, ll, cc = hh[a:], ll[a:], cc[a:]
+    return hh, ll, cc, None not in hh and None not in cc
+
+
+def n23_trap(hh, ll, cc, full=True):
+    """N2 setup whose break is the LAST 4h bar: (side, old stop distance / close, box height / close) or None."""
+    n, N = len(cc), N2_BOX
+    if n < N + 3 or cc[-1] is None:
+        return None
+    i = max(N + 1, n - 1 - N2_LOOK)
+    while i < n - 1:
+        if not full and (cc[i] is None or cc[i - 1] is None or None in hh[i - N:i]):
+            i += 1
+            continue
+        top, bot = max(hh[i - N:i]), min(ll[i - N:i])
+        side = (1 if cc[i] < bot else -1 if cc[i] > top else 0) if bot <= cc[i - 1] <= top else 0
+        e_ = None
+        if side:
+            for j in range(i + 1, min(i + N + 1, n)):
+                if cc[j] is not None and ((side == 1 and cc[j] > top) or (side == -1 and cc[j] < bot)):
+                    e_ = j
+                    break
+        if e_ is None:
+            i += 1
+            continue
+        if e_ == n - 1:
+            atr = None
+            for k in range(n):
+                if hh[k] is None:
+                    continue
+                pc = cc[k - 1] if k else None
+                tr = hh[k] - ll[k] if pc is None else max(hh[k] - ll[k], abs(hh[k] - pc), abs(ll[k] - pc))
+                atr = tr if atr is None else (atr * 13 + tr) / 14.0
+            ext = min(x for x in ll[i:] if x is not None) if side == 1 else max(x for x in hh[i:] if x is not None)
+            c = cc[-1]
+            return side, (c - (ext - side * atr)) * side / c, (top - bot) / c
+        i = e_ + 1
+    return None
+
+
+def n23_n2_hour(h_, steps=None):
+    """N2 signals of hour h_ that pass breadth, crowd and the 24 h pause: [(coin, side, old stop distance, close)]. Updates pause and memory."""
+    e = NX["n5"]
+    k = steps if steps is not None else {}
+    br, ab, liq = n23_breadth(h_)
+    k.update({"liquid coins": len(liq), "br": br, "ab": ab, "breaks": 0, "crowd ok": 0, "size ok": 0, "24h pause ok": 0})
+    side = next((s for s in (1, -1) if nx_n5_gate(s, br, ab)), 0)
+    if not side:
+        return []
+    ev = []
+    for sym, d, i in liq:
+        s = n23_trap(*_n23_bars4(d, i, h_))
+        if s and s[0] == side and s[1] > 0:
+            ev.append((sym, s[1], s[2], d["c"][i]))
+    k["breaks"] = len(ev)
+    if len(ev) < 2 or len(ev) < 0.015 * len(liq):
+        return []
+    k["crowd ok"] = len(ev)
+    cool, mem, out = dict(e["cool"]), dict((e["watch"] or {}).get("ev") or {}), []
+    for sym, r0, box, c in ev:
+        if box > N5_BOX_MAX or 1.0 / r0 > N5_NOTIONAL_X:
+            continue
+        k["size ok"] += 1
+        key = f"{sym}|{side}"
+        mem[key] = [x for x in mem.get(key, []) if h_ - 12 * NX_H1 <= x[0] < h_] + [[h_, r0]]
+        last = cool.get(key)
+        if last is not None and last != h_ and h_ - last <= N2_COOL_H * NX_H1:
+            continue
+        cool[key] = h_
+        k["24h pause ok"] += 1
+        out.append((sym, side, _stats.median([x[1] for x in mem[key]]), c))
+    with NX_LOCK:
+        e["cool"] = {s: t for s, t in cool.items() if t > h_ - 48 * NX_H1}
+        e["watch"] = {**(e["watch"] or {}), "ev": {s: x for s, x in mem.items() if x and x[-1][0] > h_ - 13 * NX_H1}}
+    return out
+
+
+def n23_n2_filter(side, st, eth, block):
+    """reason why an N2 signal is not traded, else None"""
+    push = (side * st["b4"] > 0.005 and side * st["b24"] > 0.01) or (eth is not None and side * eth[0] > 0.0075 and side * eth[1] > 0.015)
+    if eth is None:
+        return "ETH candles missing"
+    if not push:
+        return (f"no push: BTC {_n23_pct(st['b4'])} / {_n23_pct(st['b24'])}, ETH {_n23_pct(eth[0])} / {_n23_pct(eth[1])} over 4h / 24h")
+    if side == 1:
+        return None if st["b72"] > 0.05 else f"long needs BTC over +5% in 72 h (now {_n23_pct(st['b72'])})"
+    return block
+
+
+# ---- NS3
+def n23_funding72(sym, h_):
+    """Sum of the funding settled in the 72 hours up to the open of the signal bar h_. None = unreadable."""
+    hit = _N23["fund"].get(sym)
+    if not hit or hit[0] < h_ + NX_H1:
+        for n_ in range(2):
+            try:
+                d = _ns5_rows(BASE_URL + "/openApi/swap/v2/quote/fundingRate", {"symbol": sym, "limit": 100}).get("data") or []
+                hit = (time.time() * 1000, [(int(x["fundingTime"]) + 60000, float(x["fundingRate"])) for x in d])
+                if d:
+                    break
+            except Exception as ex:
+                print(f"[NS3 {sym}] funding: {ex}")
+                hit = None
+            time.sleep(0.5)
+        if not hit:
+            return None
+        _N23["fund"][sym] = hit
+    rows = sorted(((t - h_) // NX_H1, r) for t, r in hit[1])
+    if not any(-9 <= x <= 0 for x, _r in rows) or (len(rows) >= 100 and rows[0][0] > -71):
+        return None
+    return sum(r for x, r in rows if -71 <= x <= 0)
+
+
+def n23_ns3_market(st, block):
+    """reason why NS3 opens nothing now, else None"""
+    if not (st["b4"] < -0.01 and st["b24"] < -0.01):
+        return f"BTC {_n23_pct(st['b4'])} / {_n23_pct(st['b24'])} over 4h / 24h (both need under -1%)"
+    if st["b168"] > NS3_BTC7_OFF:
+        return f"BTC {_n23_pct(st['b168'])} in 7 days (limit +3%)"
+    return block
+
+
+def n23_ns3_hour(h_, steps=None):
+    """NS3 signals of hour h_ that pass everything and the 8 h pause: [(coin, close, box height)]. Call only when the market rules are met."""
+    e = NX["n6b"]
+    k = steps if steps is not None else {}
+    share, low = n23_universe(h_)
+    if share is None:
+        low = []                                              # under 50 coins with candles: no signal
+        why("N6B", "ALL", "no scan: too few coins with candles this hour")
+    k.update({"closed under the 168h box": len(low), "box <= 20%": 0, "funding ok": 0, "8h pause ok": 0})
+    cool, out = dict(e["cool"]), []
+    for sym, c, ht in low:
+        if ht > NS3_BOX_MAX:
+            continue
+        k["box <= 20%"] += 1
+        f = n23_funding72(sym, h_)
+        if f is None:
+            why("N6B", sym, "signal skipped: funding history unreadable")
+            continue
+        if not f > 0:
+            continue
+        k["funding ok"] += 1
+        last = cool.get(sym)
+        if last is not None and last != h_ and h_ - last < NS3_COOL_H * NX_H1:
+            continue
+        cool[sym] = h_
+        k["8h pause ok"] += 1
+        out.append((sym, c, max(ht, 0.01)))
+    with NX_LOCK:
+        e["cool"] = {s: t for s, t in cool.items() if t > h_ - 48 * NX_H1}
+    return out
+
+
+# ---- orders
+def _n23_try(e, sym, d, sl, tp, plan, hold_h, hour_ts):
+    """One order. plan = planned stop distance in price. Returns 'opened' or the reason it was not."""
+    tr = NX["n5"]["watch"].get("try") or {}
+    if tr.get("h") != hour_ts:
+        tr = {"h": hour_ts, "k": [], "n": {"1": 0, "-1": 0}}
+    key = f"{e['name']}|{sym}"
+    if key in tr["k"]:
+        return "already handled this hour"
+    side = "LONG" if d == 1 else "SHORT"
+    if not e["on"]:
+        return f"{e['name']} is OFF"
+    if tr["n"][str(d)] >= N23_PER_HOUR:
+        return f"{N23_PER_HOUR} new {side}s this hour already"
+    if e["name"] == "N5" and sum(1 for t in e["open"].values() if t["side"] == side) >= N2_SIDE_CAP:
+        return f"{N2_SIDE_CAP} {side}s open already"
+    if e["name"] == "N6B" and len(e["open"]) >= NS3_CAP:
+        return f"{NS3_CAP} open already"
+    if sym in all_open_symbols():
+        return "coin already in a trade"
+    px = get_current_price(sym)
+    if not px:
+        return "no current price from BingX"
+    dist = d * (px - sl)
+    if dist <= 0:
+        return "price already beyond the stop"
+    risk = e["risk"] * min(1.0, dist / plan)              # never more than $2 at the stop, never a bigger position than planned
+    _load_price_prec()
+    mq = float(symbol_min_qty.get(sym, 0) or 0)
+    if mq * max(dist, plan) > N23_MIN_BUMP * e["risk"]:
+        return f"BingX minimum order would risk ${mq * max(dist, plan):.2f}"
+    need = max(nx_risk(risk, e.get("risk_pct")) / dist, mq) * px / _nx_lev(e, sym, dist / px)
+    room = nx_cap() - float(e.get("reserve", 0)) - nx_margin_used()
+    free = get_available_margin()
+    if need > room or (free is not None and free < need * 1.15):      # same checks as _nx_gate, but without a Telegram line per signal
+        return f"account full (needs ${need:.1f} margin, room ${room:.1f}, free {'n/a' if free is None else f'${free:.1f}'})"
+    pos = _positions_map()
+    if pos is None:
+        return "positions unreadable"
+    if any(s_ == sym for s_, _p in pos):
+        return "coin already held on BingX"
+    tr = {"h": hour_ts, "k": tr["k"] + [key], "n": dict(tr["n"])}
+    with NX_LOCK:
+        NX["n5"]["watch"] = {**NX["n5"]["watch"], "try": tr}
+    res = _nx_market_open(e, sym, side, sl, tp, risk, {"exit_due": (hour_ts + NX_H1) / 1000.0 + hold_h * 3600, "bar_ts": hour_ts, "ver": N23_VER})
+    if res in ("opened", "no stop", "error") or sym in e["open"]:      # an entry that was sent uses a place, also when its stop was refused
+        tr["n"][str(d)] += 1
+        nx_save()
+    return res
+
+
+def n23_btc7_exit(st):
+    """NS3: BTC over +3% in 7 days closes every trade of the new rules (live and its paper copy). Old trades are left alone."""
+    if st["b168"] <= NS3_BTC7_OFF:
+        return
+    e = NX["n6b"]
+    pos = None
+    for sym, t in list(e["open"].items()):
+        if t.get("ver") == N23_VER:
+            pos = pos if pos is not None else (_positions_map() or {})
+            nx_finalize(e, sym, t, f"BTC ৭ দিনে {st['b168'] * 100:+.1f}%, NS3 বন্ধ", pos)
+    for sym, t in list(NP["open"].items()):
+        if t.get("eng") == "N6B" and (t.get("exit_due") or 0) - t["open_ts"] > 200 * 3600:
+            px = get_current_price(sym)
+            if px:
+                _np_close(sym, t, px, "btc-7d")
+                np_save()
+
+
+def n23_catch_up(hour_ts):
+    """After a start: rebuild the pauses of the hours nobody scanned (36 h for N2, 16 h for NS3) from the candles."""
+    last = (NX["n5"]["watch"] or {}).get("h") or 0
+    for h_ in range(max(last + NX_H1, hour_ts - 36 * NX_H1), hour_ts, NX_H1):
+        n23_n2_hour(h_)
+        st, _w = n23_btc_state(h_)
+        if h_ >= hour_ts - 16 * NX_H1 and st and n23_ns3_market(st, n23_short_block(st, n23_wash(h_))) is None:
+            n23_ns3_hour(h_)
+        with NX_LOCK:
+            NX["n5"]["watch"] = {**NX["n5"]["watch"], "h": h_}
+
+
+def n23_scan(hour_ts):
+    """Hourly scan of N2 and NS3, called by nx_loop right after the BTC guard."""
+    e2, e3 = NX["n5"], NX["n6b"]
+    when, t0 = _n23_when(hour_ts), time.time()
+    n23_btc_load(hour_ts)
+    st, bad = n23_btc_state(hour_ts)
+    if st:
+        n23_btc7_exit(st)
+    try:
+        n23_catch_up(hour_ts)
+    except Exception as ex:
+        print(f"[N2/NS3 CATCH UP] {ex}")
+    wash = n23_wash(hour_ts)
+    block = n23_short_block(st, wash) if st else bad
+    late = (time.time() * 1000 - hour_ts - NX_H1) / 60000.0
+    stop = f"scan {late:.0f} min after the hour" if late > N23_LATE_MIN else None
+    if st:
+        mk = (f"BTC 4h {_n23_pct(st['b4'])} 24h {_n23_pct(st['b24'])} 72h {_n23_pct(st['b72'])} 7d {_n23_pct(st['b168'])}, 200-day {_n23_pct(st['d200'])}, "
+              f"restless {st['rq']:.2f}x, washed out {'n/a' if wash is None else f'{wash * 100:.0f}%'}")
+    else:
+        mk = bad
+    print(f"[N2/NS3] hour {when} UTC: {mk} | new shorts {'BLOCKED: ' + str(block) if block else 'allowed'}" + (f" | no orders: {stop}" if stop else ""))
+    # N2
+    k, n_open, note = {}, 0, ""
+    try:
+        sig = n23_n2_hour(hour_ts, k)
+        eth = n23_eth(hour_ts)
+        br, ab = k["br"], k["ab"]
+        note = (f"under EMA800 {'n/a' if br is None else f'{br * 100:.0f}%'}, over EMA50 {'n/a' if ab is None else f'{ab * 100:.0f}%'} "
+                f"of {k['liquid coins']} liquid alts")
+        if not (nx_n5_gate(1, br, ab) or nx_n5_gate(-1, br, ab)):
+            note += ", gate closed"
+        for sym, d, r0, c in sig:
+            r = N2_SL_X * r0
+            px = get_current_price(sym) if not stop else 0
+            res = stop or bad or n23_n2_filter(d, st, eth, block)
+            if not res and not px:
+                res = "no current price from BingX"
+            if not res and abs(px / c - 1) > 0.25 * r0:
+                res = "price moved more than a quarter of the old stop since the signal"
+            if not res:
+                res = _n23_try(e2, sym, d, px * (1 - d * r), max(px * (1 + d * r * N2_TP_X), px * 0.05), px * r, N2_HOLD_H, hour_ts)
+            n_open += res == "opened"
+            print(f"[N5] {when} {sym} {'LONG' if d == 1 else 'SHORT'} close {c} stop {r * 100:.2f}% target {r * N2_TP_X * 100:.2f}% -> {res}")
+            if res != "opened":
+                why("N5", sym, f"signal not opened: {res}")
+    except Exception as ex:
+        print(f"[N2 SCAN] {ex}")
+        note += f" ERROR {ex}"
+    why_funnel("N5", hour_ts, [(a, b_) for a, b_ in k.items() if a not in ("br", "ab")] + [("opened", n_open)], note)
+    e2["last_note"] = f"{when} UTC: {note}, {n_open} opened"
+    # NS3
+    k, n_open = {}, 0
+    note = bad or n23_ns3_market(st, block) or ""
+    try:
+        if not note:
+            for sym, c, ht in n23_ns3_hour(hour_ts, k):
+                sl, tp = c * (1 + NS3_SL_X * ht), c * max(1 - NS3_TP_X * ht, 0.05)
+                res = stop or _n23_try(e3, sym, -1, sl, tp, sl - c, NS3_HOLD_H, hour_ts)
+                n_open += res == "opened"
+                print(f"[N6B] {when} {sym} SHORT close {c} box {ht * 100:.1f}% stop {sl:.8g} target {tp:.8g} -> {res}")
+                if res != "opened":
+                    why("N6B", sym, f"signal not opened: {res}")
+    except Exception as ex:
+        print(f"[NS3 SCAN] {ex}")
+        note += f" ERROR {ex}"
+    why_funnel("N6B", hour_ts, list(k.items()) + [("opened", n_open)], ("NO SCAN - " + note) if note else "market rules met")
+    e3["last_note"] = f"{when} UTC: {note or 'market rules met'}, {n_open} opened"
+    with NX_LOCK:
+        e2["watch"] = {**e2["watch"], "h": hour_ts}
+    nx_save()
+    print(f"[N2/NS3] hour {when} UTC done in {time.time() - t0:.0f}s, open N2 {len(e2['open'])} (new rules {sum(1 for t in e2['open'].values() if t.get('ver') == N23_VER)}), "
+          f"NS3 {len(e3['open'])} (new rules {sum(1 for t in e3['open'].values() if t.get('ver') == N23_VER)})")
+
+
+print(f"[N2/NS3] new rules 2027-01-02: ${NX['n5']['risk']:.0f} / ${NX['n6b']['risk']:.0f} at the stop, N2 box {N2_BOX} stop x{N2_SL_X} target {N2_TP_X:.0f} {N2_HOLD_H}h {N2_SIDE_CAP} a side, "
+      f"NS3 box {NS3_BOX}h <= {NS3_BOX_MAX * 100:.0f}% stop {NS3_SL_X} target {NS3_TP_X:.0f} {NS3_HOLD_H}h {NS3_CAP} open, {N23_PER_HOUR} new an hour a side")
 
 
 if __name__ == "__main__":
